@@ -137,6 +137,18 @@ fn handle_connection(
             write_json(&mut stream, "200 OK", &payload, None)
         }
         ("GET", "/api/v1/devices") => write_json(&mut stream, "200 OK", &ctrl.devices_json(), None),
+        ("POST", "/api/v1/transport/select") => match json::parse(&body_str) {
+            Ok(args) => {
+                let name = args.get("transport").and_then(|v| v.as_str()).unwrap_or("");
+                write_json(&mut stream, "200 OK", &ctrl.select_transport(name), None)
+            }
+            Err(e) => write_json(
+                &mut stream,
+                "400 Bad Request",
+                &JsonValue::object(vec![("error", JsonValue::String(e.to_string()))]),
+                None,
+            ),
+        },
         ("POST", "/api/v1/observe") => match ctrl.observe() {
             Ok(snap) => write_json(&mut stream, "200 OK", &snap.to_json(), None),
             Err(e) => write_json(

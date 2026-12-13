@@ -1,4 +1,4 @@
-//! Shared daemon controller + Model Context Protocol (MCP) JSON-RPC 2.0 stdio server.
+//! Multi-transport DaemonController + Model Context Protocol (MCP 2025-06-18) router.
 
 use std::io::{self, BufRead, Write};
 use std::sync::{Arc, Mutex};
@@ -6,60 +6,152 @@ use std::sync::{Arc, Mutex};
 use phonecore::json::{self, JsonValue};
 use phonecore::policy::{PolicyConfig, PolicyFirewall, PolicyVerdict};
 use phonecore::schema::{ActionCommand, ActionTarget, HardwareButton, RiskTier, ScreenSnapshot, VezirEnvelope};
-use phonecore::transport::{
-    negotiate_best_transport, DeviceDescriptor, DeviceTransport, FrameSlot, NegotiationProfile,
+use phonecore::transport::{DeviceDescriptor, DeviceTransport, FrameSlot};
+
+use crate::transports::{
+    ContinuityMirrorTransport, CoreDeviceTransport, SimCtlTransport, VirtualDemoTransport,
 };
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActiveTransportKind {
+    ContinuityMirror,
+    SimCtl,
+    CoreDevice,
+    VirtualDemo,
+}
+
+impl ActiveTransportKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::ContinuityMirror => "macos_continuity_mirror",
+            Self::SimCtl => "simctl",
+            Self::CoreDevice => "coredevice",
+            Self::VirtualDemo => "virtual_demo",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Option<Self> {
+        match s.to_ascii_lowercase().as_str() {
+            "mirror" | "continuity" | "macos_continuity_mirror" => Some(Self::ContinuityMirror),
+            "sim" | "simctl" | "simulator" => Some(Self::SimCtl),
+            "coredevice" | "devicectl" | "usb" => Some(Self::CoreDevice),
+            "demo" | "virtual" | "virtual_demo" => Some(Self::VirtualDemo),
+            _ => None,
+        }
+    }
+}
+
 pub struct DaemonController {
-    transport: Box<dyn DeviceTransport>,
+    mirror: ContinuityMirrorTransport,
+    simctl: SimCtlTransport,
+    coredevice: CoreDeviceTransport,
+    demo: VirtualDemoTransport,
+    active: Mutex<ActiveTransportKind>,
     firewall: Mutex<PolicyFirewall>,
     frame_slot: FrameSlot,
 }
 
 impl DaemonController {
-    pub fn new(transport: Box<dyn DeviceTransport>) -> Self {
+    pub fn new(initial: Option<ActiveTransportKind>) -> Self {
+        let mirror = ContinuityMirrorTransport::new();
+        let simctl = SimCtlTransport::new();
+        let coredevice = CoreDeviceTransport::new();
+        let demo = VirtualDemoTransport::new();
+
+        let chosen = initial.unwrap_or_else(|| {
+            if ContinuityMirrorTransport::is_window_visible() {
+                ActiveTransportKind::ContinuityMirror
+            } else if !crate::transports::discover_booted_simulators().is_empty() {
+                ActiveTransportKind::SimCtl
+            } else {
+                ActiveTransportKind::VirtualDemo
+            }
+        });
+
         Self {
-            transport,
+            mirror,
+            simctl,
+            coredevice,
+            demo,
+            active: Mutex::new(chosen),
             firewall: Mutex::new(PolicyFirewall::new(PolicyConfig::default())),
             frame_slot: FrameSlot::new(),
         }
     }
 
-    pub fn devices_json(&self) -> JsonValue {
-        let mut all = vec![self.transport.descriptor()];
-        all.extend(crate::transports::discover_coredevice_phones());
-        all.extend(crate::transports::discover_booted_simulators());
+    fn current_transport(&self) -> &dyn DeviceTransport {
+        match *self.active.lock().unwrap() {
+            ActiveTransportKind::ContinuityMirror => &self.mirror,
+            ActiveTransportKind::SimCtl => &self.simctl,
+            ActiveTransportKind::CoreDevice => &self.coredevice,
+            ActiveTransportKind::VirtualDemo => &self.demo,
+        }
+    }
 
-        let selected_idx = negotiate_best_transport(&all, NegotiationProfile::BestFidelity);
-        let selected = selected_idx
-            .and_then(|i| all.get(i))
-            .map(|d| d.to_json())
-            .unwrap_or(JsonValue::Null);
+    pub fn active_kind(&self) -> ActiveTransportKind {
+        *self.active.lock().unwrap()
+    }
+
+    pub fn select_transport(&self, name: &str) -> JsonValue {
+        if let Some(kind) = ActiveTransportKind::from_str(name) {
+            *self.active.lock().unwrap() = kind;
+            JsonValue::object(vec![
+                ("ok", JsonValue::Bool(true)),
+                ("active_transport", JsonValue::String(kind.as_str().into())),
+                ("device", self.descriptor().to_json()),
+            ])
+        } else {
+            JsonValue::object(vec![
+                ("ok", JsonValue::Bool(false)),
+                (
+                    "error",
+                    JsonValue::String(format!(
+                        "Unknown transport '{name}'. Use: macos_continuity_mirror, simctl, coredevice, or virtual_demo."
+                    )),
+                ),
+            ])
+        }
+    }
+
+    pub fn devices_json(&self) -> JsonValue {
+        let mut drivers = vec![
+            self.mirror.descriptor(),
+            self.simctl.descriptor(),
+            self.coredevice.descriptor(),
+            self.demo.descriptor(),
+        ];
+        // Also append additional discovered CoreDevice phones beyond the primary one.
+        let extra_phones = crate::transports::discover_coredevice_phones();
+        for p in extra_phones {
+            if !drivers.iter().any(|d| d.device_id == p.device_id) {
+                drivers.push(p);
+            }
+        }
+
+        let active_name = self.active_kind().as_str().to_string();
+        let selected = self.descriptor().to_json();
 
         JsonValue::object(vec![
+            ("active_transport", JsonValue::String(active_name)),
+            ("selected", selected),
             (
                 "devices",
-                JsonValue::Array(all.into_iter().map(|d| d.to_json()).collect()),
+                JsonValue::Array(drivers.into_iter().map(|d| d.to_json()).collect()),
             ),
-            ("selected", selected),
         ])
     }
 
     pub fn descriptor(&self) -> DeviceDescriptor {
-        self.transport.descriptor()
+        self.current_transport().descriptor()
     }
 
     pub fn observe(&self) -> Result<ScreenSnapshot, String> {
-        let snap = self.transport.observe().map_err(|e| e.to_string())?;
+        let snap = self.current_transport().observe().map_err(|e| e.to_string())?;
         self.frame_slot.publish(snap.clone());
         Ok(snap)
     }
 
-    pub fn act(
-        &self,
-        cmd: ActionCommand,
-        approval_ticket_id: Option<&str>,
-    ) -> JsonValue {
+    pub fn act(&self, cmd: ActionCommand, approval_ticket_id: Option<&str>) -> JsonValue {
         let latest = self.frame_slot.latest().map(|(_, s)| s);
         let verdict = {
             let mut fw = self.firewall.lock().unwrap();
@@ -67,7 +159,7 @@ impl DaemonController {
         };
 
         match &verdict {
-            PolicyVerdict::Allow { .. } => match self.transport.execute(&cmd, latest.as_ref()) {
+            PolicyVerdict::Allow { .. } => match self.current_transport().execute(&cmd, latest.as_ref()) {
                 Ok(outcome) => JsonValue::object(vec![
                     ("executed", JsonValue::Bool(true)),
                     ("verdict", verdict.to_json()),
@@ -108,7 +200,6 @@ impl DaemonController {
         }
     }
 
-    /// Handles Vezir's paired agent bridge envelope format (`tools_list`, `tool_call`, `heartbeat`).
     pub fn handle_vezir_envelope(&self, req: &JsonValue) -> JsonValue {
         let kind = req.get("type").and_then(|v| v.as_str()).unwrap_or("");
         let id = req
@@ -123,7 +214,10 @@ impl DaemonController {
                 kind: "heartbeat".into(),
                 request_id: id,
                 risk_level: RiskTier::SafeRead,
-                payload: JsonValue::object(vec![("status", JsonValue::String("alive".into()))]),
+                payload: JsonValue::object(vec![
+                    ("status", JsonValue::String("alive".into())),
+                    ("active_transport", JsonValue::String(self.active_kind().as_str().into())),
+                ]),
             }
             .to_json(),
             "tools_list" => VezirEnvelope {
@@ -172,8 +266,17 @@ impl DaemonController {
     pub fn call_tool(&self, name: &str, args: &JsonValue) -> JsonValue {
         match name {
             "phone_list_devices" => self.devices_json(),
+            "phone_select_transport" => {
+                let target = args.get("transport").and_then(|v| v.as_str()).unwrap_or("");
+                self.select_transport(target)
+            }
             "phone_observe" => match self.observe() {
-                Ok(snap) => snap.to_json(),
+                Ok(mut snap) => {
+                    // Omit heavy base64 image in text MCP responses to keep LLM tokens ultra-low;
+                    // the Web Console receives the full JPEG over /api/v1/observe.
+                    snap.screenshot_b64 = None;
+                    snap.to_json()
+                }
                 Err(e) => JsonValue::object(vec![("error", JsonValue::String(e))]),
             },
             "phone_act" => {
@@ -291,15 +394,23 @@ pub fn mcp_tool_definitions() -> JsonValue {
         JsonValue::Array(vec![
             tool(
                 "phone_list_devices",
-                "List connected iPhones, Simulators, and negotiated transport capabilities.",
+                "List all available transports (iPhone Mirroring, iOS Simulator, CoreDevice, Demo) and connected devices.",
                 true,
                 false,
                 vec![],
                 vec![],
             ),
             tool(
+                "phone_select_transport",
+                "Switch the active live device transport: macos_continuity_mirror, simctl, coredevice, or virtual_demo.",
+                false,
+                false,
+                vec![("transport", prop("string", "Target driver: macos_continuity_mirror, simctl, coredevice, or virtual_demo"))],
+                vec!["transport"],
+            ),
+            tool(
                 "phone_observe",
-                "Capture a PII-redacted 0..1000 normalized ScreenSnapshot with regional tile diff.",
+                "Capture a PII-redacted 0..1000 normalized ScreenSnapshot with regional tile diff from the active live device.",
                 true,
                 false,
                 vec![],
@@ -345,8 +456,6 @@ pub fn mcp_tool_definitions() -> JsonValue {
     )])
 }
 
-/// Handles a single JSON-RPC 2.0 MCP message (shared by both stdio and Streamable HTTP `/mcp`).
-/// Returns `None` for notifications that do not expect a JSON-RPC reply.
 pub fn handle_mcp_jsonrpc(controller: &DaemonController, msg: &JsonValue) -> Option<JsonValue> {
     let req_id = msg.get("id")?.clone();
     let method = msg.get("method").and_then(|v| v.as_str()).unwrap_or("");
@@ -358,7 +467,7 @@ pub fn handle_mcp_jsonrpc(controller: &DaemonController, msg: &JsonValue) -> Opt
                 "serverInfo",
                 JsonValue::object(vec![
                     ("name", JsonValue::String("phoneloom-phoned".into())),
-                    ("version", JsonValue::String("0.1.0".into())),
+                    ("version", JsonValue::String("0.2.0".into())),
                 ]),
             ),
             (
@@ -403,7 +512,6 @@ pub fn handle_mcp_jsonrpc(controller: &DaemonController, msg: &JsonValue) -> Opt
     ]))
 }
 
-/// Runs the stdio JSON-RPC 2.0 MCP server loop.
 pub fn run_mcp_stdio(controller: Arc<DaemonController>) -> io::Result<()> {
     let stdin = io::stdin();
     let mut stdout = io::stdout();
@@ -413,9 +521,7 @@ pub fn run_mcp_stdio(controller: Arc<DaemonController>) -> io::Result<()> {
         if line.trim().is_empty() {
             continue;
         }
-        let Ok(msg) = json::parse(&line) else {
-            continue;
-        };
+        let Ok(msg) = json::parse(&line) else { continue; };
         if let Some(resp) = handle_mcp_jsonrpc(&controller, &msg) {
             writeln!(stdout, "{}", resp.to_json_string())?;
             stdout.flush()?;

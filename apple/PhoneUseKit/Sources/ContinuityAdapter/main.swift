@@ -2,83 +2,223 @@ import Foundation
 import PhoneUseCore
 
 #if os(macOS)
+import AppKit
 import CoreGraphics
+import ImageIO
 import ScreenCaptureKit
+import UniformTypeIdentifiers
 import Vision
 
-/// Clean-room macOS Continuity (iPhone Mirroring) adapter using modern ScreenCaptureKit + Vision.
-/// Dynamically locates `iPhone Mirroring` (`com.apple.ScreenContinuity`) without hardcoded coordinates,
-/// runs local Apple Vision OCR into PhoneLoom's 0..1000 normalized grid, and applies local PII redaction.
+/// Clean-room macOS Continuity (iPhone Mirroring) & Simulator adapter.
+///
+/// Subcommands:
+///   locate [--target mirror|simulator]
+///   observe [--target mirror|simulator] [--with-image]
+///   ocr-file <path-to-png> [--with-image]
+///   tap <x_0_1000> <y_0_1000> [--target mirror|simulator]
+///   swipe <fx> <fy> <tx> <ty> <duration_ms> [--target mirror|simulator]
+///   type <text> [--submit] [--target mirror|simulator]
+///   button <home|spotlight|lock> [--target mirror|simulator]
 @main
 struct ContinuityAdapterMain {
+    enum TargetKind: String {
+        case mirror
+        case simulator
+    }
+
+    struct ObserveOutput: Codable {
+        let version: String
+        let device_id: String
+        let transport: String
+        let frame_seq: UInt64
+        let elements: [UIElementNode]
+        let redaction_count: Int
+        let screenshot_b64: String?
+    }
+
     static func main() async {
         let args = Array(CommandLine.arguments.dropFirst())
         let command = args.first ?? "locate"
+        let target = parseTarget(args)
+        let withImage = args.contains("--with-image")
 
         switch command {
         case "locate":
-            if let rect = locateMirroringWindowBounds() {
-                print("{\"found\":true,\"x\":\(Int(rect.origin.x)),\"y\":\(Int(rect.origin.y)),\"w\":\(Int(rect.size.width)),\"h\":\(Int(rect.size.height))}")
+            if let rect = locateWindowBounds(target: target) {
+                print("{\"found\":true,\"target\":\"\(target.rawValue)\",\"x\":\(Int(rect.origin.x)),\"y\":\(Int(rect.origin.y)),\"w\":\(Int(rect.size.width)),\"h\":\(Int(rect.size.height))}")
             } else {
-                print("{\"found\":false,\"reason\":\"iPhone Mirroring window not visible\"}")
+                print("{\"found\":false,\"target\":\"\(target.rawValue)\",\"reason\":\"Target window not visible\"}")
             }
+
         case "observe":
-            do {
-                let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
-                guard let window = content.windows.first(where: { win in
-                    let name = win.owningApplication?.applicationName ?? ""
-                    let bundle = win.owningApplication?.bundleIdentifier ?? ""
-                    return (name == "iPhone Mirroring" || bundle == "com.apple.ScreenContinuity")
-                        && win.frame.width > 150 && win.frame.height > 300
-                }) else {
-                    print("{\"error\":\"iPhone Mirroring window not found. Open iPhone Mirroring.app first.\"}")
-                    return
-                }
+            await handleObserve(target: target, withImage: withImage)
 
-                let filter = SCContentFilter(desktopIndependentWindow: window)
-                let config = SCStreamConfiguration()
-                config.width = Int(window.frame.width * 2)
-                config.height = Int(window.frame.height * 2)
-                config.showsCursor = false
-
-                let cgImage = try await SCScreenshotManager.captureImage(
-                    contentFilter: filter,
-                    configuration: config
-                )
-                let (elements, redactions) = recognizeNormalizedElements(in: cgImage)
-                let snapshot = ScreenSnapshotDTO(
-                    deviceId: "continuity-mirror",
-                    transport: "macos_continuity_mirror",
-                    frameSeq: UInt64(Date().timeIntervalSince1970 * 1000),
-                    activeApp: nil,
-                    elements: elements,
-                    redactionCount: redactions
-                )
-                let data = try JSONEncoder().encode(snapshot)
-                if let json = String(data: data, encoding: .utf8) {
-                    print(json)
-                }
-            } catch {
-                print("{\"error\":\"\(error.localizedDescription)\"}")
+        case "ocr-file":
+            guard args.count >= 2 else {
+                print("{\"error\":\"Missing PNG path\"}")
+                return
             }
+            handleOCRFile(path: args[1], withImage: withImage)
+
+        case "tap":
+            guard args.count >= 3, let nx = Int(args[1]), let ny = Int(args[2]) else {
+                print("{\"ok\":false,\"error\":\"Usage: tap <x_0_1000> <y_0_1000>\"}")
+                return
+            }
+            handleTap(nx: nx, ny: ny, target: target)
+
+        case "swipe":
+            guard args.count >= 6,
+                  let fx = Int(args[1]), let fy = Int(args[2]),
+                  let tx = Int(args[3]), let ty = Int(args[4]),
+                  let dur = Int(args[5]) else {
+                print("{\"ok\":false,\"error\":\"Usage: swipe <fx> <fy> <tx> <ty> <duration_ms>\"}")
+                return
+            }
+            handleSwipe(fx: fx, fy: fy, tx: tx, ty: ty, durationMs: dur, target: target)
+
+        case "type":
+            guard args.count >= 2 else {
+                print("{\"ok\":false,\"error\":\"Usage: type <text> [--submit]\"}")
+                return
+            }
+            let text = args[1]
+            let submit = args.contains("--submit")
+            handleType(text: text, submit: submit, target: target)
+
+        case "button":
+            guard args.count >= 2 else {
+                print("{\"ok\":false,\"error\":\"Usage: button <home|spotlight|lock>\"}")
+                return
+            }
+            handleButton(name: args[1], target: target)
+
         default:
-            print("Usage: continuity-adapter [locate|observe]")
+            print("Usage: continuity-adapter [locate|observe|ocr-file|tap|swipe|type|button]")
         }
     }
 
-    static func locateMirroringWindowBounds() -> CGRect? {
+    static func parseTarget(_ args: [String]) -> TargetKind {
+        if let idx = args.firstIndex(of: "--target"), idx + 1 < args.count,
+           let kind = TargetKind(rawValue: args[idx + 1].lowercased()) {
+            return kind
+        }
+        return .mirror
+    }
+
+    // MARK: - Window Discovery
+
+    static func matchesWindow(ownerName: String, bundleId: String, target: TargetKind) -> Bool {
+        switch target {
+        case .mirror:
+            return ownerName == "iPhone Mirroring" || bundleId == "com.apple.ScreenContinuity"
+        case .simulator:
+            return ownerName == "Simulator" || bundleId == "com.apple.iphonesimulator"
+        }
+    }
+
+    static func locateWindowBounds(target: TargetKind) -> CGRect? {
         guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
             return nil
         }
         for info in list {
             let owner = info[kCGWindowOwnerName as String] as? String ?? ""
-            guard owner == "iPhone Mirroring" else { continue }
+            guard matchesWindow(ownerName: owner, bundleId: "", target: target) else { continue }
             guard let boundsDict = info[kCGWindowBounds as String] as? [String: Any],
                   let bounds = CGRect(dictionaryRepresentation: boundsDict as CFDictionary),
                   bounds.width > 150, bounds.height > 300 else { continue }
             return bounds
         }
         return nil
+    }
+
+    static func activateTargetApp(_ target: TargetKind) {
+        let bundleId = target == .mirror ? "com.apple.ScreenContinuity" : "com.apple.iphonesimulator"
+        if let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundleId).first {
+            app.activate(options: [])
+            usleep(60_000)
+        }
+    }
+
+    /// Maps normalized 0..1000 coordinates into the usable viewport inside the macOS window,
+    /// accounting for the thin macOS window titlebar (~28 pt).
+    static func mapNormalizedToPoint(nx: Int, ny: Int, bounds: CGRect, target: TargetKind) -> CGPoint {
+        let titleBarInset: CGFloat = target == .mirror ? 28.0 : 30.0
+        let usableHeight = max(100.0, bounds.height - titleBarInset)
+        let cx = CGFloat(max(0, min(1000, nx))) / 1000.0
+        let cy = CGFloat(max(0, min(1000, ny))) / 1000.0
+        return CGPoint(
+            x: bounds.origin.x + cx * bounds.width,
+            y: bounds.origin.y + titleBarInset + cy * usableHeight
+        )
+    }
+
+    // MARK: - Observation & Vision OCR
+
+    static func handleObserve(target: TargetKind, withImage: Bool) async {
+        do {
+            let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+            guard let window = content.windows.first(where: { win in
+                let name = win.owningApplication?.applicationName ?? ""
+                let bundle = win.owningApplication?.bundleIdentifier ?? ""
+                return matchesWindow(ownerName: name, bundleId: bundle, target: target)
+                    && win.frame.width > 150 && win.frame.height > 300
+            }) else {
+                print("{\"error\":\"\(target == .mirror ? "iPhone Mirroring" : "Simulator") window not found.\"}")
+                return
+            }
+
+            let filter = SCContentFilter(desktopIndependentWindow: window)
+            let config = SCStreamConfiguration()
+            config.width = Int(window.frame.width * 2)
+            config.height = Int(window.frame.height * 2)
+            config.showsCursor = false
+
+            let cgImage = try await SCScreenshotManager.captureImage(
+                contentFilter: filter,
+                configuration: config
+            )
+            emitObserveJSON(
+                cgImage: cgImage,
+                deviceId: target == .mirror ? "continuity-mirror" : "ios-simulator",
+                transport: target == .mirror ? "macos_continuity_mirror" : "simctl",
+                withImage: withImage
+            )
+        } catch {
+            print("{\"error\":\"\(escapeJSON(error.localizedDescription))\"}")
+        }
+    }
+
+    static func handleOCRFile(path: String, withImage: Bool) {
+        let url = URL(fileURLWithPath: path)
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+            print("{\"error\":\"Could not decode image file\"}")
+            return
+        }
+        emitObserveJSON(
+            cgImage: cgImage,
+            deviceId: "ios-simulator",
+            transport: "simctl",
+            withImage: withImage
+        )
+    }
+
+    static func emitObserveJSON(cgImage: CGImage, deviceId: String, transport: String, withImage: Bool) {
+        let (elements, redactions) = recognizeNormalizedElements(in: cgImage)
+        let b64 = withImage ? encodeDownscaledJPEG(cgImage: cgImage, maxWidth: 420) : nil
+        let out = ObserveOutput(
+            version: "1.0",
+            device_id: deviceId,
+            transport: transport,
+            frame_seq: UInt64(Date().timeIntervalSince1970 * 1000),
+            elements: elements,
+            redaction_count: redactions,
+            screenshot_b64: b64
+        )
+        if let data = try? JSONEncoder().encode(out), let json = String(data: data, encoding: .utf8) {
+            print(json)
+        }
     }
 
     static func recognizeNormalizedElements(in image: CGImage) -> ([UIElementNode], Int) {
@@ -114,6 +254,146 @@ struct ContinuityAdapterMain {
             )
         }
         return (elements, redactions)
+    }
+
+    static func encodeDownscaledJPEG(cgImage: CGImage, maxWidth: Int) -> String? {
+        let w = cgImage.width
+        let h = cgImage.height
+        guard w > 0, h > 0 else { return nil }
+        let scale = min(1.0, Double(maxWidth) / Double(w))
+        let outW = max(1, Int(Double(w) * scale))
+        let outH = max(1, Int(Double(h) * scale))
+
+        guard let ctx = CGContext(
+            data: nil,
+            width: outW,
+            height: outH,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+        ctx.interpolationQuality = .high
+        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: outW, height: outH))
+        guard let scaled = ctx.makeImage() else { return nil }
+
+        let data = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(data as CFMutableData, UTType.jpeg.identifier as CFString, 1, nil) else {
+            return nil
+        }
+        let opts: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: 0.68]
+        CGImageDestinationAddImage(dest, scaled, opts as CFDictionary)
+        guard CGImageDestinationFinalize(dest) else { return nil }
+        return (data as Data).base64EncodedString()
+    }
+
+    // MARK: - Actuation (CoreGraphics Events)
+
+    static func handleTap(nx: Int, ny: Int, target: TargetKind) {
+        guard let bounds = locateWindowBounds(target: target) else {
+            print("{\"ok\":false,\"error\":\"Target window not visible\"}")
+            return
+        }
+        activateTargetApp(target)
+        let pt = mapNormalizedToPoint(nx: nx, ny: ny, bounds: bounds, target: target)
+        let source = CGEventSource(stateID: .hidSystemState)
+        if let move = CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: pt, mouseButton: .left),
+           let down = CGEvent(mouseEventSource: source, mouseType: .leftMouseDown, mouseCursorPosition: pt, mouseButton: .left),
+           let up = CGEvent(mouseEventSource: source, mouseType: .leftMouseUp, mouseCursorPosition: pt, mouseButton: .left) {
+            move.post(tap: .cghidEventTap)
+            usleep(25_000)
+            down.post(tap: .cghidEventTap)
+            usleep(45_000)
+            up.post(tap: .cghidEventTap)
+            print("{\"ok\":true,\"message\":\"Tapped (\(nx),\(ny)) at screen (\(Int(pt.x)),\(Int(pt.y)))\"}")
+        } else {
+            print("{\"ok\":false,\"error\":\"Accessibility permission required to post mouse events\"}")
+        }
+    }
+
+    static func handleSwipe(fx: Int, fy: Int, tx: Int, ty: Int, durationMs: Int, target: TargetKind) {
+        guard let bounds = locateWindowBounds(target: target) else {
+            print("{\"ok\":false,\"error\":\"Target window not visible\"}")
+            return
+        }
+        activateTargetApp(target)
+        let p0 = mapNormalizedToPoint(nx: fx, ny: fy, bounds: bounds, target: target)
+        let p1 = mapNormalizedToPoint(nx: tx, ny: ty, bounds: bounds, target: target)
+        let steps = max(8, min(40, durationMs / 16))
+        let stepDelay = useconds_t(max(8_000, (durationMs * 1000) / steps))
+        let source = CGEventSource(stateID: .hidSystemState)
+
+        CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: p0, mouseButton: .left)?.post(tap: .cghidEventTap)
+        usleep(20_000)
+        CGEvent(mouseEventSource: source, mouseType: .leftMouseDown, mouseCursorPosition: p0, mouseButton: .left)?.post(tap: .cghidEventTap)
+        for i in 1...steps {
+            let t = CGFloat(i) / CGFloat(steps)
+            let cur = CGPoint(x: p0.x + (p1.x - p0.x) * t, y: p0.y + (p1.y - p0.y) * t)
+            CGEvent(mouseEventSource: source, mouseType: .leftMouseDragged, mouseCursorPosition: cur, mouseButton: .left)?.post(tap: .cghidEventTap)
+            usleep(stepDelay)
+        }
+        CGEvent(mouseEventSource: source, mouseType: .leftMouseUp, mouseCursorPosition: p1, mouseButton: .left)?.post(tap: .cghidEventTap)
+        print("{\"ok\":true,\"message\":\"Swiped (\(fx),\(fy)) -> (\(tx),\(ty))\"}")
+    }
+
+    static func handleType(text: String, submit: Bool, target: TargetKind) {
+        guard locateWindowBounds(target: target) != nil else {
+            print("{\"ok\":false,\"error\":\"Target window not visible\"}")
+            return
+        }
+        activateTargetApp(target)
+        let source = CGEventSource(stateID: .hidSystemState)
+        for scalar in text.utf16 {
+            var codeUnit = scalar
+            if let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true),
+               let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false) {
+                down.keyboardSetUnicodeString(stringLength: 1, unicodeString: &codeUnit)
+                up.keyboardSetUnicodeString(stringLength: 1, unicodeString: &codeUnit)
+                down.post(tap: .cghidEventTap)
+                up.post(tap: .cghidEventTap)
+                usleep(12_000)
+            }
+        }
+        if submit {
+            CGEvent(keyboardEventSource: source, virtualKey: 36, keyDown: true)?.post(tap: .cghidEventTap)
+            CGEvent(keyboardEventSource: source, virtualKey: 36, keyDown: false)?.post(tap: .cghidEventTap)
+        }
+        print("{\"ok\":true,\"message\":\"Typed \(text.count) chars (submit=\(submit))\"}")
+    }
+
+    static func handleButton(name: String, target: TargetKind) {
+        guard locateWindowBounds(target: target) != nil else {
+            print("{\"ok\":false,\"error\":\"Target window not visible\"}")
+            return
+        }
+        activateTargetApp(target)
+        let source = CGEventSource(stateID: .hidSystemState)
+        // iPhone Mirroring: Cmd+1 = Home, Cmd+3 = Spotlight; Simulator: Shift+Cmd+H = Home
+        let (keyCode, flags): (CGKeyCode, CGEventFlags) = {
+            switch (target, name.lowercased()) {
+            case (.mirror, "home"): return (18, .maskCommand)      // Cmd+1
+            case (.mirror, "spotlight"): return (20, .maskCommand) // Cmd+3
+            case (.simulator, "home"): return (4, [.maskCommand, .maskShift]) // Shift+Cmd+H
+            default: return (18, .maskCommand)
+            }
+        }()
+        if let down = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: true),
+           let up = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: false) {
+            down.flags = flags
+            up.flags = flags
+            down.post(tap: .cghidEventTap)
+            usleep(30_000)
+            up.post(tap: .cghidEventTap)
+            print("{\"ok\":true,\"message\":\"Pressed button '\(name)'\"}")
+        } else {
+            print("{\"ok\":false,\"error\":\"Could not post keyboard shortcut\"}")
+        }
+    }
+
+    static func escapeJSON(_ s: String) -> String {
+        s.replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+            .replacingOccurrences(of: "\n", with: " ")
     }
 }
 #else

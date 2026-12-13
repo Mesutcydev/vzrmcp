@@ -18,8 +18,9 @@ PhoneLoom exposes three consistent control interfaces backed by the exact same `
 | `GET` | `/mcp` | Human-readable Streamable HTTP MCP discovery JSON |
 | `POST` | `/mcp` | JSON-RPC 2.0 MCP endpoint (`initialize`, `notifications/initialized`, `tools/list`, `tools/call`) |
 | `GET` | `/api/v1/health` | Daemon liveness & active transport summary |
-| `GET` | `/api/v1/devices` | Lists all discovered CoreDevice iPhones, Simulators, and negotiated transport selection |
-| `POST` | `/api/v1/observe` | Captures a PII-redacted `0..1000` normalized `ScreenSnapshot` |
+| `GET` | `/api/v1/devices` | Lists all discovered CoreDevice iPhones, Simulators, iPhone Mirroring, and active transport |
+| `POST` | `/api/v1/transport/select` | Switches the active live transport (`macos_continuity_mirror`, `simctl`, `coredevice`, `virtual_demo`) |
+| `POST` | `/api/v1/observe` | Captures a PII-redacted `0..1000` normalized `ScreenSnapshot` (with live JPEG preview when available) |
 | `POST` | `/api/v1/act` | Submits an `ActionCommand` through the deterministic Policy Firewall |
 | `GET` | `/api/v1/approvals` | Lists pending Policy Firewall approval tickets |
 | `POST` | `/api/v1/approvals/decide` | Approves or rejects a pending ticket (`{"ticket_id":"...","approve":true}`) |
@@ -62,8 +63,9 @@ All coordinates use a resolution-independent **`0..1000` normalized grid** (`[x1
 
 | Tool Name | `readOnlyHint` | `destructiveHint` | Description |
 | :--- | :---: | :---: | :--- |
-| `phone_list_devices` | `true` | `false` | Enumerate connected iPhones, Simulators, and capability flags |
-| `phone_observe` | `true` | `false` | Capture redacted `ScreenSnapshot` + `4×8` tile diff |
+| `phone_list_devices` | `true` | `false` | Enumerate connected iPhones, Simulators, iPhone Mirroring, and capability flags |
+| `phone_select_transport` | `false` | `false` | Switch active live driver (`macos_continuity_mirror`, `simctl`, `coredevice`, `virtual_demo`) |
+| `phone_observe` | `true` | `false` | Capture redacted `ScreenSnapshot` + `4×8` tile diff from active live device |
 | `phone_act` | `false` | `false` | Execute `tap`, `swipe`, `type_text`, `launch_app`, `press_button`, or `wait` via Policy Firewall |
 | `phone_approve` | `false` | `true` | Approve or reject a pending Policy Firewall ticket |
 | `phone_policy_status` | `true` | `false` | List pending human-approval tickets |

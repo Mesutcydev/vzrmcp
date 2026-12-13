@@ -1,8 +1,8 @@
-//! PhoneLoom host daemon (`phoned`).
+//! PhoneLoom host daemon (`phoned` v0.2.0).
 //!
 //! Commands:
-//!   phoned serve [--host 127.0.0.1] [--port 7740]
-//!   phoned mcp
+//!   phoned serve [--host 127.0.0.1] [--port 7740] [--token <secret>] [--transport auto|mirror|simctl|coredevice|demo]
+//!   phoned mcp [--transport auto|mirror|simctl|coredevice|demo]
 //!   phoned devices
 //!   phoned doctor
 
@@ -13,14 +13,25 @@ mod transports;
 use std::env;
 use std::sync::Arc;
 
-use mcp::DaemonController;
-use transports::VirtualDemoTransport;
+use mcp::{ActiveTransportKind, DaemonController};
+
+fn parse_transport_flag(args: &[String]) -> Option<ActiveTransportKind> {
+    let mut i = 1;
+    while i < args.len() {
+        if args[i] == "--transport" && i + 1 < args.len() {
+            return ActiveTransportKind::from_str(&args[i + 1]);
+        }
+        i += 1;
+    }
+    None
+}
 
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     let cmd = args.first().map(|s| s.as_str()).unwrap_or("help");
 
-    let controller = Arc::new(DaemonController::new(Box::new(VirtualDemoTransport::new())));
+    let initial_transport = parse_transport_flag(&args);
+    let controller = Arc::new(DaemonController::new(initial_transport));
 
     match cmd {
         "serve" => {
@@ -46,6 +57,7 @@ fn main() {
                     _ => i += 1,
                 }
             }
+            eprintln!("Active transport: {}", controller.active_kind().as_str());
             if let Err(e) = http::serve_http(&host, port, token, controller) {
                 eprintln!("Server error: {e}");
                 std::process::exit(1);
@@ -61,19 +73,22 @@ fn main() {
             println!("{}", controller.devices_json().to_json_string());
         }
         "doctor" => {
-            println!("PhoneLoom Host Doctor");
-            println!("  CoreDevice phones : {}", transports::discover_coredevice_phones().len());
-            println!("  Booted simulators : {}", transports::discover_booted_simulators().len());
-            println!("  Policy Firewall   : active (auto_approve_max = LOW_RISK_ACTION)");
-            println!("  PII Redactor      : active (OTP, Luhn cards, API secrets, emails, secure fields)");
+            println!("PhoneLoom Host Doctor (v0.2.0)");
+            println!("  Active transport   : {}", controller.active_kind().as_str());
+            println!("  Continuity adapter : {}", transports::find_continuity_adapter().map(|p| p.display().to_string()).unwrap_or_else(|| "not found".into()));
+            println!("  iPhone Mirroring   : {}", if transports::ContinuityMirrorTransport::is_window_visible() { "visible (LIVE)" } else { "not open" });
+            println!("  CoreDevice phones  : {}", transports::discover_coredevice_phones().len());
+            println!("  Booted simulators  : {}", transports::discover_booted_simulators().len());
+            println!("  Policy Firewall    : active (auto_approve_max = LOW_RISK_ACTION)");
+            println!("  PII Redactor       : active (OTP, Luhn cards, API secrets, emails, secure fields)");
         }
         _ => {
-            println!("PhoneLoom Host Daemon (phoned v0.1.0)");
+            println!("PhoneLoom Host Daemon (phoned v0.2.0)");
             println!("Usage:");
-            println!("  phoned serve [--host 127.0.0.1] [--port 7740]  Start HTTP API, Vezir Bridge & Web Console");
-            println!("  phoned mcp                                     Start stdio MCP server for Claude/Codex/Cursor");
-            println!("  phoned devices                                 List discovered iOS devices & capabilities");
-            println!("  phoned doctor                                  Run local host capability diagnostics");
+            println!("  phoned serve [--host 127.0.0.1] [--port 7740] [--token <secret>] [--transport auto|mirror|simctl|coredevice|demo]");
+            println!("  phoned mcp [--transport auto|mirror|simctl|coredevice|demo]");
+            println!("  phoned devices");
+            println!("  phoned doctor");
         }
     }
 }
@@ -85,7 +100,7 @@ mod tests {
 
     #[test]
     fn end_to_end_controller_and_vezir_envelope() {
-        let ctrl = DaemonController::new(Box::new(VirtualDemoTransport::new()));
+        let ctrl = DaemonController::new(Some(ActiveTransportKind::VirtualDemo));
         let snap = ctrl.observe().expect("observe ok");
         assert_eq!(snap.frame_seq, 1);
 
@@ -93,6 +108,10 @@ mod tests {
         let hb_req = json::parse(r#"{"version":"1.0","type":"heartbeat","id":"h1","risk_level":"SAFE_READ","payload":{}}"#).unwrap();
         let hb_resp = ctrl.handle_vezir_envelope(&hb_req);
         assert_eq!(hb_resp.get("type").and_then(|v| v.as_str()), Some("heartbeat"));
+
+        // Transport switch tool
+        let sw = ctrl.call_tool("phone_select_transport", &json::parse(r#"{"transport":"virtual_demo"}"#).unwrap());
+        assert_eq!(sw.get("ok").and_then(|v| v.as_bool()), Some(true));
 
         // High-risk delete tap must require approval
         let res = ctrl.call_tool(

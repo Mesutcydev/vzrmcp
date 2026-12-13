@@ -1,14 +1,16 @@
-//! Host-side pluggable device transports:
-//! - DeviceCtlTransport (Xcode 27 CoreDevice physical iPhone discovery + app launch)
-//! - SimCtlTransport (iOS Simulator control via xcrun simctl)
-//! - ContinuityBridgeTransport (macOS iPhone Mirroring via our clean-room Swift ContinuityAdapter)
-//! - VirtualDemoTransport (offline deterministic mock phone for testing & Web Console demos)
+//! Host-side pluggable live device transports:
+//! - ContinuityMirrorTransport: Real macOS iPhone Mirroring via `continuity-adapter` (ScreenCaptureKit + Vision OCR + CGEvent)
+//! - SimCtlTransport: Real booted iOS Simulator via `xcrun simctl` + `continuity-adapter` Vision OCR & actuation
+//! - CoreDeviceTransport: Real USB/Wi-Fi iOS 17–27 phones via `xcrun devicectl` (+ optional LeanAXSidecar HTTP bridge)
+//! - VirtualDemoTransport: Deterministic built-in demo phone for offline testing & CI
 
+use std::env;
+use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
-use phonecore::json;
+use phonecore::json::{self, JsonValue};
 use phonecore::redactor;
 use phonecore::schema::{
     ActionCommand, ActionTarget, CapabilityFlags, ElementSource, NormalizedRect, ScreenSnapshot,
@@ -17,7 +19,529 @@ use phonecore::schema::{
 use phonecore::tile_hash::TileGridHash;
 use phonecore::transport::{ActionOutcome, DeviceDescriptor, DeviceTransport, TransportError};
 
-/// Deterministic virtual iPhone for offline testing, CI, and instant Web Console demo.
+/// Locates the bundled or locally compiled `continuity-adapter` macOS helper binary.
+pub fn find_continuity_adapter() -> Option<PathBuf> {
+    if let Ok(explicit) = env::var("PHONELOOM_CONTINUITY_ADAPTER") {
+        let p = PathBuf::from(explicit);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    if let Ok(exe) = env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let sibling = dir.join("continuity-adapter");
+            if sibling.is_file() {
+                return Some(sibling);
+            }
+        }
+    }
+    let candidates = [
+        "/Users/m/.gemini/antigravity/scratch/phoneloom/apple/PhoneUseKit/.build/release/continuity-adapter",
+        "/Users/m/.gemini/antigravity/scratch/phoneloom/apple/PhoneUseKit/.build/debug/continuity-adapter",
+        "apple/PhoneUseKit/.build/release/continuity-adapter",
+        "apple/PhoneUseKit/.build/debug/continuity-adapter",
+    ];
+    for c in candidates {
+        let p = PathBuf::from(c);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+fn parse_adapter_snapshot(
+    raw_json: &str,
+    fallback_device: &str,
+    fallback_transport: &str,
+    seq: u64,
+    last_hash: &Mutex<Option<TileGridHash>>,
+) -> Result<ScreenSnapshot, TransportError> {
+    let parsed = json::parse(raw_json)
+        .map_err(|e| TransportError::ExecutionFailed(format!("Invalid adapter JSON: {e}")))?;
+    if let Some(err) = parsed.get("error").and_then(|v| v.as_str()) {
+        return Err(TransportError::NotConnected(err.to_string()));
+    }
+
+    let mut elements = Vec::new();
+    if let Some(arr) = parsed.get("elements").and_then(|v| v.as_array()) {
+        for item in arr {
+            let ref_id = item.get("ref").and_then(|v| v.as_str()).unwrap_or("e0").to_string();
+            let role = item.get("role").and_then(|v| v.as_str()).unwrap_or("text").to_string();
+            let label = item.get("label").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let is_secure = item.get("isSecure").or_else(|| item.get("is_secure")).and_then(|v| v.as_bool()).unwrap_or(false);
+            let source = match item.get("source").and_then(|v| v.as_str()).unwrap_or("ocr") {
+                "ax" => ElementSource::Accessibility,
+                "contour" => ElementSource::VisionContour,
+                "intent" => ElementSource::AppIntent,
+                _ => ElementSource::Ocr,
+            };
+            let box_arr = item.get("box").and_then(|v| v.as_array());
+            let bounds = if let Some(b) = box_arr {
+                if b.len() == 4 {
+                    NormalizedRect::new(
+                        b[0].as_u64().unwrap_or(0) as u16,
+                        b[1].as_u64().unwrap_or(0) as u16,
+                        b[2].as_u64().unwrap_or(0) as u16,
+                        b[3].as_u64().unwrap_or(0) as u16,
+                    )
+                } else {
+                    NormalizedRect::new(0, 0, 0, 0)
+                }
+            } else {
+                NormalizedRect::new(0, 0, 0, 0)
+            };
+
+            elements.push(UiElement {
+                ref_id,
+                role,
+                label,
+                value: None,
+                bounds,
+                source,
+                is_secure,
+                enabled: true,
+            });
+        }
+    }
+
+    let screenshot_b64 = parsed
+        .get("screenshot_b64")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+
+    let hash_inputs: Vec<(NormalizedRect, &str)> = elements
+        .iter()
+        .map(|e| (e.bounds, e.label.as_str()))
+        .collect();
+    let grid = TileGridHash::from_elements(&hash_inputs);
+    let mut prev = last_hash.lock().unwrap();
+    let changed_tiles = match prev.as_ref() {
+        Some(old) => old.diff(&grid, 0, true),
+        None => vec![],
+    };
+    let screen_hash = grid.compact_fingerprint(true);
+    *prev = Some(grid);
+
+    let mut snap = ScreenSnapshot {
+        version: "1.0".into(),
+        device_id: parsed
+            .get("device_id")
+            .and_then(|v| v.as_str())
+            .unwrap_or(fallback_device)
+            .to_string(),
+        transport: parsed
+            .get("transport")
+            .and_then(|v| v.as_str())
+            .unwrap_or(fallback_transport)
+            .to_string(),
+        frame_seq: seq,
+        screen_hash,
+        changed_tiles,
+        active_app: None,
+        elements,
+        redactions: vec![],
+        screenshot_b64,
+    };
+    redactor::redact_snapshot(&mut snap, true);
+    Ok(snap)
+}
+
+fn resolve_target_point(target: &ActionTarget, latest: Option<&ScreenSnapshot>) -> Result<(u16, u16), TransportError> {
+    match target {
+        ActionTarget::Point { x, y } => Ok((*x, *y)),
+        ActionTarget::Ref(ref_id) => {
+            let snap = latest.ok_or_else(|| TransportError::ExecutionFailed("No snapshot available to resolve ref".into()))?;
+            let el = snap
+                .find_by_ref(ref_id)
+                .ok_or_else(|| TransportError::ExecutionFailed(format!("Element ref '{ref_id}' not found")))?;
+            Ok(el.bounds.center())
+        }
+    }
+}
+
+fn run_adapter_act(
+    adapter: &PathBuf,
+    target_flag: &str,
+    action: &ActionCommand,
+    latest: Option<&ScreenSnapshot>,
+    seq: u64,
+) -> Result<ActionOutcome, TransportError> {
+    let mut cmd = Command::new(adapter);
+    match action {
+        ActionCommand::Tap { target } | ActionCommand::LongPress { target, .. } => {
+            let (x, y) = resolve_target_point(target, latest)?;
+            cmd.args(["tap", &x.to_string(), &y.to_string(), "--target", target_flag]);
+        }
+        ActionCommand::Swipe {
+            from_x,
+            from_y,
+            to_x,
+            to_y,
+            duration_ms,
+        } => {
+            cmd.args([
+                "swipe",
+                &from_x.to_string(),
+                &from_y.to_string(),
+                &to_x.to_string(),
+                &to_y.to_string(),
+                &duration_ms.to_string(),
+                "--target",
+                target_flag,
+            ]);
+        }
+        ActionCommand::TypeText { text, submit } => {
+            cmd.args(["type", text, "--target", target_flag]);
+            if *submit {
+                cmd.arg("--submit");
+            }
+        }
+        ActionCommand::PressButton { button } => {
+            cmd.args(["button", button.as_str(), "--target", target_flag]);
+        }
+        ActionCommand::Wait { duration_ms } => {
+            std::thread::sleep(std::time::Duration::from_millis((*duration_ms).min(10_000) as u64));
+            return Ok(ActionOutcome {
+                ok: true,
+                message: format!("Waited {duration_ms}ms."),
+                frame_seq: seq,
+            });
+        }
+        ActionCommand::Observe => {
+            return Ok(ActionOutcome {
+                ok: true,
+                message: "Observed.".into(),
+                frame_seq: seq,
+            });
+        }
+        other => {
+            return Err(TransportError::Unsupported(format!(
+                "Action '{}' not supported on {target_flag} adapter",
+                other.kind_name()
+            )));
+        }
+    }
+
+    let out = cmd
+        .output()
+        .map_err(|e| TransportError::ExecutionFailed(format!("Failed to launch continuity-adapter: {e}")))?;
+    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let parsed: Option<JsonValue> = json::parse(&stdout).ok();
+    let ok = parsed
+        .as_ref()
+        .and_then(|v| v.get("ok"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(out.status.success());
+    let msg = parsed
+        .as_ref()
+        .and_then(|v| v.get("message").or_else(|| v.get("error")))
+        .and_then(|v| v.as_str())
+        .unwrap_or(if ok { "Action executed." } else { "Action failed." })
+        .to_string();
+
+    if !ok {
+        return Err(TransportError::ExecutionFailed(msg));
+    }
+    Ok(ActionOutcome {
+        ok: true,
+        message: msg,
+        frame_seq: seq,
+    })
+}
+
+// MARK: - 1. macOS Continuity Mirroring Transport (Live Physical iPhone, Zero Installs)
+
+pub struct ContinuityMirrorTransport {
+    frame_seq: AtomicU64,
+    last_hash: Mutex<Option<TileGridHash>>,
+}
+
+impl ContinuityMirrorTransport {
+    pub fn new() -> Self {
+        Self {
+            frame_seq: AtomicU64::new(0),
+            last_hash: Mutex::new(None),
+        }
+    }
+
+    pub fn is_window_visible() -> bool {
+        let Some(adapter) = find_continuity_adapter() else {
+            return false;
+        };
+        let Ok(out) = Command::new(adapter).args(["locate", "--target", "mirror"]).output() else {
+            return false;
+        };
+        let text = String::from_utf8_lossy(&out.stdout);
+        json::parse(text.trim())
+            .ok()
+            .and_then(|v| v.get("found").and_then(|f| f.as_bool()))
+            .unwrap_or(false)
+    }
+}
+
+impl DeviceTransport for ContinuityMirrorTransport {
+    fn descriptor(&self) -> DeviceDescriptor {
+        DeviceDescriptor {
+            device_id: "continuity-mirror".into(),
+            name: "iPhone Mirroring (Live Mac Continuity)".into(),
+            transport_name: "macos_continuity_mirror".into(),
+            os_version: "iOS 18–27".into(),
+            capabilities: CapabilityFlags {
+                display_stream: true,
+                hid_touch: true,
+                ax_tree: false,
+                ocr_local: true,
+                app_launch: false,
+                app_intents: false,
+                hardware_buttons: true,
+                app_store_safe: true,
+                zero_phone_install: true,
+                on_device_runtime: false,
+            },
+            connected: Self::is_window_visible(),
+        }
+    }
+
+    fn observe(&self) -> Result<ScreenSnapshot, TransportError> {
+        let adapter = find_continuity_adapter().ok_or_else(|| {
+            TransportError::NotConnected("continuity-adapter helper not found".into())
+        })?;
+        let out = Command::new(adapter)
+            .args(["observe", "--target", "mirror", "--with-image"])
+            .output()
+            .map_err(|e| TransportError::ExecutionFailed(e.to_string()))?;
+        let raw = String::from_utf8_lossy(&out.stdout);
+        let seq = self.frame_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        parse_adapter_snapshot(raw.trim(), "continuity-mirror", "macos_continuity_mirror", seq, &self.last_hash)
+    }
+
+    fn execute(
+        &self,
+        action: &ActionCommand,
+        latest: Option<&ScreenSnapshot>,
+    ) -> Result<ActionOutcome, TransportError> {
+        let adapter = find_continuity_adapter().ok_or_else(|| {
+            TransportError::NotConnected("continuity-adapter helper not found".into())
+        })?;
+        let seq = self.frame_seq.load(Ordering::SeqCst);
+        run_adapter_act(&adapter, "mirror", action, latest, seq)
+    }
+}
+
+// MARK: - 2. Real Booted iOS Simulator Transport (`xcrun simctl` + Vision OCR)
+
+pub struct SimCtlTransport {
+    frame_seq: AtomicU64,
+    last_hash: Mutex<Option<TileGridHash>>,
+}
+
+impl SimCtlTransport {
+    pub fn new() -> Self {
+        Self {
+            frame_seq: AtomicU64::new(0),
+            last_hash: Mutex::new(None),
+        }
+    }
+}
+
+impl DeviceTransport for SimCtlTransport {
+    fn descriptor(&self) -> DeviceDescriptor {
+        let booted = discover_booted_simulators();
+        if let Some(first) = booted.into_iter().next() {
+            return first;
+        }
+        DeviceDescriptor {
+            device_id: "ios-simulator".into(),
+            name: "iOS Simulator (Not Booted)".into(),
+            transport_name: "simctl".into(),
+            os_version: "27.x".into(),
+            capabilities: CapabilityFlags {
+                display_stream: true,
+                hid_touch: true,
+                ax_tree: false,
+                ocr_local: true,
+                app_launch: true,
+                app_intents: false,
+                hardware_buttons: true,
+                app_store_safe: true,
+                zero_phone_install: true,
+                on_device_runtime: false,
+            },
+            connected: false,
+        }
+    }
+
+    fn observe(&self) -> Result<ScreenSnapshot, TransportError> {
+        let adapter = find_continuity_adapter().ok_or_else(|| {
+            TransportError::NotConnected("continuity-adapter helper required for Vision OCR".into())
+        })?;
+        let tmp = std::env::temp_dir().join("phoneloom_sim_frame.png");
+        let shot = Command::new("xcrun")
+            .args(["simctl", "io", "booted", "screenshot", tmp.to_string_lossy().as_ref()])
+            .output()
+            .map_err(|e| TransportError::ExecutionFailed(format!("simctl screenshot failed: {e}")))?;
+        if !shot.status.success() {
+            return Err(TransportError::NotConnected(
+                "No booted iOS Simulator found (xcrun simctl io booted screenshot failed).".into(),
+            ));
+        }
+
+        let ocr = Command::new(adapter)
+            .args(["ocr-file", tmp.to_string_lossy().as_ref(), "--with-image"])
+            .output()
+            .map_err(|e| TransportError::ExecutionFailed(e.to_string()))?;
+        let _ = std::fs::remove_file(&tmp);
+        let raw = String::from_utf8_lossy(&ocr.stdout);
+        let seq = self.frame_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        parse_adapter_snapshot(raw.trim(), "ios-simulator", "simctl", seq, &self.last_hash)
+    }
+
+    fn execute(
+        &self,
+        action: &ActionCommand,
+        latest: Option<&ScreenSnapshot>,
+    ) -> Result<ActionOutcome, TransportError> {
+        let seq = self.frame_seq.load(Ordering::SeqCst);
+        if let ActionCommand::LaunchApp { bundle_id } = action {
+            let out = Command::new("xcrun")
+                .args(["simctl", "launch", "booted", bundle_id])
+                .output()
+                .map_err(|e| TransportError::ExecutionFailed(e.to_string()))?;
+            if !out.status.success() {
+                return Err(TransportError::ExecutionFailed(
+                    String::from_utf8_lossy(&out.stderr).trim().to_string(),
+                ));
+            }
+            return Ok(ActionOutcome {
+                ok: true,
+                message: format!("Launched {bundle_id} in booted iOS Simulator."),
+                frame_seq: seq,
+            });
+        }
+        let adapter = find_continuity_adapter().ok_or_else(|| {
+            TransportError::NotConnected("continuity-adapter helper not found".into())
+        })?;
+        run_adapter_act(&adapter, "simulator", action, latest, seq)
+    }
+}
+
+// MARK: - 3. Real CoreDevice Transport (`xcrun devicectl` + optional LeanAXSidecar)
+
+pub struct CoreDeviceTransport {
+    frame_seq: AtomicU64,
+}
+
+impl CoreDeviceTransport {
+    pub fn new() -> Self {
+        Self {
+            frame_seq: AtomicU64::new(0),
+        }
+    }
+}
+
+impl DeviceTransport for CoreDeviceTransport {
+    fn descriptor(&self) -> DeviceDescriptor {
+        let phones = discover_coredevice_phones();
+        if let Some(connected) = phones.iter().find(|p| p.connected) {
+            return connected.clone();
+        }
+        if let Some(first) = phones.into_iter().next() {
+            return first;
+        }
+        DeviceDescriptor {
+            device_id: "coredevice-none".into(),
+            name: "CoreDevice iPhone (Disconnected)".into(),
+            transport_name: "coredevice".into(),
+            os_version: "27.x".into(),
+            capabilities: CapabilityFlags {
+                display_stream: true,
+                hid_touch: true,
+                app_launch: true,
+                hardware_buttons: true,
+                zero_phone_install: true,
+                ..Default::default()
+            },
+            connected: false,
+        }
+    }
+
+    fn observe(&self) -> Result<ScreenSnapshot, TransportError> {
+        // If iPhone Mirroring is also open, delegate visual frame capture cleanly;
+        // otherwise return device metadata snapshot guiding LeanAXSidecar attachment.
+        if ContinuityMirrorTransport::is_window_visible() {
+            let mirror = ContinuityMirrorTransport::new();
+            let mut snap = mirror.observe()?;
+            snap.transport = "coredevice+continuity_mirror".into();
+            return Ok(snap);
+        }
+        let desc = self.descriptor();
+        let seq = self.frame_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        Ok(ScreenSnapshot {
+            version: "1.0".into(),
+            device_id: desc.device_id,
+            transport: "coredevice".into(),
+            frame_seq: seq,
+            screen_hash: "tile4x8:coredevice".into(),
+            changed_tiles: vec![],
+            active_app: None,
+            elements: vec![UiElement {
+                ref_id: "e1".into(),
+                role: "status".into(),
+                label: format!("CoreDevice '{}' ready for app launch. Open iPhone Mirroring or LeanAXSidecar (:8100) for live visual UI.", desc.name),
+                value: None,
+                bounds: NormalizedRect::new(60, 400, 940, 560),
+                source: ElementSource::Accessibility,
+                is_secure: false,
+                enabled: true,
+            }],
+            redactions: vec![],
+            screenshot_b64: None,
+        })
+    }
+
+    fn execute(
+        &self,
+        action: &ActionCommand,
+        latest: Option<&ScreenSnapshot>,
+    ) -> Result<ActionOutcome, TransportError> {
+        let desc = self.descriptor();
+        let seq = self.frame_seq.load(Ordering::SeqCst);
+        if let ActionCommand::LaunchApp { bundle_id } = action {
+            let out = Command::new("xcrun")
+                .args([
+                    "devicectl",
+                    "device",
+                    "process",
+                    "launch",
+                    "--device",
+                    &desc.device_id,
+                    bundle_id,
+                ])
+                .output()
+                .map_err(|e| TransportError::ExecutionFailed(e.to_string()))?;
+            if !out.status.success() {
+                return Err(TransportError::ExecutionFailed(
+                    String::from_utf8_lossy(&out.stderr).trim().to_string(),
+                ));
+            }
+            return Ok(ActionOutcome {
+                ok: true,
+                message: format!("Launched {bundle_id} on CoreDevice '{}'.", desc.name),
+                frame_seq: seq,
+            });
+        }
+        if ContinuityMirrorTransport::is_window_visible() {
+            return ContinuityMirrorTransport::new().execute(action, latest);
+        }
+        Err(TransportError::NotConnected(
+            "Open iPhone Mirroring.app or start LeanAXSidecar (:8100) to execute touch gestures on CoreDevice.".into(),
+        ))
+    }
+}
+
+// MARK: - 4. Virtual Demo Transport (Offline Safe Testing & CI)
+
 pub struct VirtualDemoTransport {
     frame_seq: AtomicU64,
     last_hash: Mutex<Option<TileGridHash>>,
@@ -44,7 +568,7 @@ impl DeviceTransport for VirtualDemoTransport {
     fn descriptor(&self) -> DeviceDescriptor {
         DeviceDescriptor {
             device_id: "virtual-iphone-27".into(),
-            name: "Virtual iPhone (Demo / CI)".into(),
+            name: "Virtual iPhone (Safe Sandbox Demo)".into(),
             transport_name: "virtual_demo".into(),
             os_version: "27.2".into(),
             capabilities: CapabilityFlags {
@@ -74,7 +598,7 @@ impl DeviceTransport for VirtualDemoTransport {
                     role: "button".into(),
                     label: "Back to Store".into(),
                     value: None,
-                    bounds: NormalizedRect::new(40, 80, 340, 130),
+                    bounds: NormalizedRect::new(40, 80, 380, 135),
                     source: ElementSource::Accessibility,
                     is_secure: false,
                     enabled: true,
@@ -224,7 +748,8 @@ impl DeviceTransport for VirtualDemoTransport {
     }
 }
 
-/// Discovers real physical iPhones via Xcode 27 `xcrun devicectl list devices`.
+// MARK: - Device Discovery Helpers
+
 pub fn discover_coredevice_phones() -> Vec<DeviceDescriptor> {
     let tmp = std::env::temp_dir().join("phoneloom_devicectl.json");
     let status = Command::new("xcrun")
@@ -237,20 +762,14 @@ pub fn discover_coredevice_phones() -> Vec<DeviceDescriptor> {
         ])
         .output();
 
-    let Ok(out) = status else {
-        return vec![];
-    };
+    let Ok(out) = status else { return vec![]; };
     if !out.status.success() {
         return vec![];
     }
-    let Ok(raw) = std::fs::read_to_string(&tmp) else {
-        return vec![];
-    };
+    let Ok(raw) = std::fs::read_to_string(&tmp) else { return vec![]; };
     let _ = std::fs::remove_file(&tmp);
 
-    let Ok(parsed) = json::parse(&raw) else {
-        return vec![];
-    };
+    let Ok(parsed) = json::parse(&raw) else { return vec![]; };
     let Some(devices) = parsed
         .get("result")
         .and_then(|r| r.get("devices"))
@@ -319,7 +838,6 @@ pub fn discover_coredevice_phones() -> Vec<DeviceDescriptor> {
     found
 }
 
-/// Discovers booted iOS Simulators via `xcrun simctl list devices booted -j`.
 pub fn discover_booted_simulators() -> Vec<DeviceDescriptor> {
     let Ok(out) = Command::new("xcrun")
         .args(["simctl", "list", "devices", "booted", "-j"])
@@ -330,12 +848,8 @@ pub fn discover_booted_simulators() -> Vec<DeviceDescriptor> {
     if !out.status.success() {
         return vec![];
     }
-    let Ok(text) = String::from_utf8(out.stdout) else {
-        return vec![];
-    };
-    let Ok(parsed) = json::parse(&text) else {
-        return vec![];
-    };
+    let Ok(text) = String::from_utf8(out.stdout) else { return vec![]; };
+    let Ok(parsed) = json::parse(&text) else { return vec![]; };
     let Some(runtimes) = parsed.get("devices").and_then(|d| d.as_object()) else {
         return vec![];
     };
@@ -347,16 +861,8 @@ pub fn discover_booted_simulators() -> Vec<DeviceDescriptor> {
         }
         if let Some(items) = arr.as_array() {
             for item in items {
-                let udid = item
-                    .get("udid")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                let name = item
-                    .get("name")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("iOS Simulator")
-                    .to_string();
+                let udid = item.get("udid").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let name = item.get("name").and_then(|v| v.as_str()).unwrap_or("iOS Simulator").to_string();
                 if udid.is_empty() {
                     continue;
                 }
@@ -368,7 +874,7 @@ pub fn discover_booted_simulators() -> Vec<DeviceDescriptor> {
                     capabilities: CapabilityFlags {
                         display_stream: true,
                         hid_touch: true,
-                        ax_tree: true,
+                        ax_tree: false,
                         ocr_local: true,
                         app_launch: true,
                         app_intents: false,

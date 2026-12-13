@@ -311,6 +311,7 @@
       <div class="iphone-bezel">
         <div class="iphone-screen">
           <div class="dynamic-island"><div class="island-lens"></div></div>
+          <img id="live-frame" alt="" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:none;pointer-events:none;opacity:0.92;" />
           <div class="grid-overlay"></div>
           <div id="stage" style="position:absolute;inset:0;"></div>
           <div class="home-indicator"></div>
@@ -364,36 +365,66 @@
     async function loadDevices() {
       const data = await api('/api/v1/devices');
       const list = data.devices || [];
+      const activeTransport = data.active_transport || '';
       document.getElementById('device-count').textContent = `${list.length} found`;
       const box = document.getElementById('devices');
       box.innerHTML = '';
-      list.slice(0, 6).forEach((d, idx) => {
+      list.slice(0, 8).forEach((d) => {
+        const isActive = d.transport === activeTransport;
         const row = document.createElement('div');
-        row.className = 'device-row' + (idx === 0 ? ' active' : '');
+        row.className = 'device-row' + (isActive ? ' active' : '');
+        row.style.cursor = 'pointer';
+        row.title = 'Click to switch active live transport';
         row.innerHTML = `
           <div>
             <div class="device-name">${d.name}</div>
-            <div class="device-sub">${d.transport} · iOS ${d.os_version}</div>
+            <div class="device-sub">${d.transport} · ${d.os_version}</div>
           </div>
           <span class="dot ${d.connected ? 'on' : 'off'}"></span>`;
+        row.onclick = () => selectTransport(d.transport);
         box.appendChild(row);
       });
-      if (list.length > 6) {
+      if (list.length > 8) {
         const more = document.createElement('div');
         more.className = 'meta';
         more.style.padding = '2px 4px';
-        more.textContent = `+ ${list.length - 6} additional paired devices discovered`;
+        more.textContent = `+ ${list.length - 8} additional paired devices discovered`;
         box.appendChild(more);
       }
     }
 
+    async function selectTransport(transportName) {
+      const res = await api('/api/v1/transport/select', {
+        method: 'POST',
+        body: JSON.stringify({ transport: transportName })
+      });
+      logLine(`switch transport → ${res.active_transport || res.error}`);
+      await loadDevices();
+      await observe();
+    }
+
     async function observe() {
       const snap = await api('/api/v1/observe', { method: 'POST', body: '{}' });
+      if (snap.error) {
+        document.getElementById('status-strip').textContent = snap.error;
+        logLine(`observe error → ${snap.error}`);
+        return;
+      }
       document.getElementById('frame-badge').textContent = `Frame #${snap.frame_seq}`;
       document.getElementById('redaction-badge').textContent = `${(snap.redactions || []).length} redacted`;
-      document.getElementById('snapshot-json').textContent = JSON.stringify(snap, null, 2);
+      const copy = { ...snap };
+      if (copy.screenshot_b64) copy.screenshot_b64 = `<jpeg ${copy.screenshot_b64.length} b64 chars>`;
+      document.getElementById('snapshot-json').textContent = JSON.stringify(copy, null, 2);
+
+      const img = document.getElementById('live-frame');
+      if (snap.screenshot_b64) {
+        img.src = 'data:image/jpeg;base64,' + snap.screenshot_b64;
+        img.style.display = 'block';
+      } else {
+        img.style.display = 'none';
+      }
       renderStage(snap);
-      logLine(`observe → frame #${snap.frame_seq} · ${(snap.elements || []).length} nodes · ${(snap.redactions || []).length} redactions`);
+      logLine(`observe (${snap.transport}) → frame #${snap.frame_seq} · ${(snap.elements || []).length} nodes · ${(snap.redactions || []).length} redactions`);
     }
 
     function renderStage(snap) {

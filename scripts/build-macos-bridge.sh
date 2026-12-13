@@ -5,10 +5,13 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT_APP="${1:-$HOME/Desktop/PhoneLoom Bridge.app}"
 
 cd "$ROOT"
-echo "=== 1/3 Building release phoned ==="
+echo "=== 1/4 Building release phoned ==="
 cargo build --release -p phoned
 
-echo "=== 2/3 Generating macOS AppIcon.icns ==="
+echo "=== 2/4 Building release continuity-adapter ==="
+(cd apple/PhoneUseKit && swift build -c release --product continuity-adapter)
+
+echo "=== 3/4 Generating macOS AppIcon.icns ==="
 ICON_TMP="$(mktemp -d)"
 trap 'rm -rf "$ICON_TMP"' EXIT
 mkdir -p "$ICON_TMP/AppIcon.iconset"
@@ -64,11 +67,13 @@ SWIFT
 swift "$ICON_TMP/gen_icon.swift" "$ICON_TMP/AppIcon.iconset"
 iconutil -c icns "$ICON_TMP/AppIcon.iconset" -o "$ICON_TMP/AppIcon.icns"
 
-echo "=== 3/3 Assembling & signing $OUT_APP ==="
+echo "=== 4/4 Assembling & signing $OUT_APP ==="
 rm -rf "$OUT_APP"
 mkdir -p "$OUT_APP/Contents/MacOS" "$OUT_APP/Contents/Resources"
 cp target/release/phoned "$OUT_APP/Contents/MacOS/phoned"
 chmod +x "$OUT_APP/Contents/MacOS/phoned"
+cp apple/PhoneUseKit/.build/release/continuity-adapter "$OUT_APP/Contents/MacOS/continuity-adapter"
+chmod +x "$OUT_APP/Contents/MacOS/continuity-adapter"
 cp "$ICON_TMP/AppIcon.icns" "$OUT_APP/Contents/Resources/AppIcon.icns"
 
 swiftc -O -parse-as-library \
