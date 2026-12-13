@@ -24,6 +24,7 @@ struct ContinuityAdapterMain {
     enum TargetKind: String {
         case mirror
         case simulator
+        case devicehub
     }
 
     struct ObserveOutput: Codable {
@@ -114,6 +115,8 @@ struct ContinuityAdapterMain {
             return ownerName == "iPhone Mirroring" || bundleId == "com.apple.ScreenContinuity"
         case .simulator:
             return ownerName == "Simulator" || bundleId == "com.apple.iphonesimulator"
+        case .devicehub:
+            return ownerName == "Device Hub" || ownerName == "DeviceHub" || bundleId.lowercased().contains("devicehub")
         }
     }
 
@@ -133,7 +136,11 @@ struct ContinuityAdapterMain {
     }
 
     static func activateTargetApp(_ target: TargetKind) {
-        let bundleId = target == .mirror ? "com.apple.ScreenContinuity" : "com.apple.iphonesimulator"
+        let bundleId: String = switch target {
+        case .mirror: "com.apple.ScreenContinuity"
+        case .simulator: "com.apple.iphonesimulator"
+        case .devicehub: "com.apple.DeviceHub"
+        }
         if let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundleId).first {
             app.activate(options: [])
             usleep(60_000)

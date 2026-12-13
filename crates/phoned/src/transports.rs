@@ -426,17 +426,33 @@ impl DeviceTransport for SimCtlTransport {
     }
 }
 
-// MARK: - 3. Real CoreDevice Transport (`xcrun devicectl` + optional LeanAXSidecar)
+// MARK: - 3. Real Physical iPhone CoreDevice Transport (`xcrun devicectl` + Vision OCR + DeviceHub/Mirroring)
 
 pub struct CoreDeviceTransport {
     frame_seq: AtomicU64,
+    last_hash: Mutex<Option<TileGridHash>>,
 }
 
 impl CoreDeviceTransport {
     pub fn new() -> Self {
         Self {
             frame_seq: AtomicU64::new(0),
+            last_hash: Mutex::new(None),
         }
+    }
+
+    pub fn is_devicehub_visible() -> bool {
+        let Some(adapter) = find_continuity_adapter() else {
+            return false;
+        };
+        let Ok(out) = Command::new(adapter).args(["locate", "--target", "devicehub"]).output() else {
+            return false;
+        };
+        let text = String::from_utf8_lossy(&out.stdout);
+        json::parse(text.trim())
+            .ok()
+            .and_then(|v| v.get("found").and_then(|f| f.as_bool()))
+            .unwrap_or(false)
     }
 }
 
@@ -457,6 +473,7 @@ impl DeviceTransport for CoreDeviceTransport {
             capabilities: CapabilityFlags {
                 display_stream: true,
                 hid_touch: true,
+                ocr_local: true,
                 app_launch: true,
                 hardware_buttons: true,
                 zero_phone_install: true,
@@ -467,37 +484,55 @@ impl DeviceTransport for CoreDeviceTransport {
     }
 
     fn observe(&self) -> Result<ScreenSnapshot, TransportError> {
-        // If iPhone Mirroring is also open, delegate visual frame capture cleanly;
-        // otherwise return device metadata snapshot guiding LeanAXSidecar attachment.
-        if ContinuityMirrorTransport::is_window_visible() {
-            let mirror = ContinuityMirrorTransport::new();
-            let mut snap = mirror.observe()?;
-            snap.transport = "coredevice+continuity_mirror".into();
-            return Ok(snap);
-        }
         let desc = self.descriptor();
+        if !desc.connected {
+            return Err(TransportError::NotConnected(
+                "No paired physical iPhone reachable via CoreDevice.".into(),
+            ));
+        }
+        let adapter = find_continuity_adapter().ok_or_else(|| {
+            TransportError::NotConnected("continuity-adapter helper required for Vision OCR".into())
+        })?;
+        let tmp = std::env::temp_dir().join("phoneloom_coredevice_frame.png");
+        let shot = Command::new("xcrun")
+            .args([
+                "devicectl",
+                "device",
+                "capture",
+                "screenshot",
+                "--device",
+                &desc.device_id,
+                "--destination",
+                tmp.to_string_lossy().as_ref(),
+            ])
+            .output()
+            .map_err(|e| TransportError::ExecutionFailed(format!("devicectl screenshot failed: {e}")))?;
+
+        if !shot.status.success() {
+            let err = String::from_utf8_lossy(&shot.stderr).trim().to_string();
+            return Err(TransportError::ExecutionFailed(format!(
+                "CoreDevice screenshot failed on '{}': {err}",
+                desc.name
+            )));
+        }
+
+        let ocr = Command::new(adapter)
+            .args(["ocr-file", tmp.to_string_lossy().as_ref(), "--with-image"])
+            .output()
+            .map_err(|e| TransportError::ExecutionFailed(e.to_string()))?;
+        let _ = std::fs::remove_file(&tmp);
+        let raw = String::from_utf8_lossy(&ocr.stdout);
         let seq = self.frame_seq.fetch_add(1, Ordering::SeqCst) + 1;
-        Ok(ScreenSnapshot {
-            version: "1.0".into(),
-            device_id: desc.device_id,
-            transport: "coredevice".into(),
-            frame_seq: seq,
-            screen_hash: "tile4x8:coredevice".into(),
-            changed_tiles: vec![],
-            active_app: None,
-            elements: vec![UiElement {
-                ref_id: "e1".into(),
-                role: "status".into(),
-                label: format!("CoreDevice '{}' ready for app launch. Open iPhone Mirroring or LeanAXSidecar (:8100) for live visual UI.", desc.name),
-                value: None,
-                bounds: NormalizedRect::new(60, 400, 940, 560),
-                source: ElementSource::Accessibility,
-                is_secure: false,
-                enabled: true,
-            }],
-            redactions: vec![],
-            screenshot_b64: None,
-        })
+        let mut snap = parse_adapter_snapshot(
+            raw.trim(),
+            &desc.device_id,
+            "coredevice",
+            seq,
+            &self.last_hash,
+        )?;
+        snap.device_id = desc.device_id;
+        snap.transport = "coredevice".into();
+        Ok(snap)
     }
 
     fn execute(
@@ -527,16 +562,22 @@ impl DeviceTransport for CoreDeviceTransport {
             }
             return Ok(ActionOutcome {
                 ok: true,
-                message: format!("Launched {bundle_id} on CoreDevice '{}'.", desc.name),
+                message: format!("Launched {bundle_id} on physical iPhone '{}'.", desc.name),
                 frame_seq: seq,
             });
         }
-        if ContinuityMirrorTransport::is_window_visible() {
-            return ContinuityMirrorTransport::new().execute(action, latest);
+        if let Some(adapter) = find_continuity_adapter() {
+            if Self::is_devicehub_visible() {
+                return run_adapter_act(&adapter, "devicehub", action, latest, seq);
+            }
+            if ContinuityMirrorTransport::is_window_visible() {
+                return run_adapter_act(&adapter, "mirror", action, latest, seq);
+            }
         }
-        Err(TransportError::NotConnected(
-            "Open iPhone Mirroring.app or start LeanAXSidecar (:8100) to execute touch gestures on CoreDevice.".into(),
-        ))
+        Err(TransportError::NotConnected(format!(
+            "Observed physical iPhone '{}' natively via CoreDevice! To inject touch/type events, open Xcode's DeviceHub.app (or iPhone Mirroring.app) for '{}' on your Mac.",
+            desc.name, desc.name
+        )))
     }
 }
 
@@ -778,8 +819,25 @@ pub fn discover_coredevice_phones() -> Vec<DeviceDescriptor> {
         return vec![];
     };
 
-    let mut found = Vec::new();
+    let mut found: Vec<(String, DeviceDescriptor)> = Vec::new();
     for dev in devices {
+        let reality = dev
+            .get("hardwareProperties")
+            .and_then(|p| p.get("reality"))
+            .and_then(|n| n.as_str())
+            .unwrap_or("");
+        // Only return real PHYSICAL iPhones here; Simulators belong in SimCtlTransport.
+        if !reality.eq_ignore_ascii_case("physical") {
+            continue;
+        }
+        let platform = dev
+            .get("hardwareProperties")
+            .and_then(|p| p.get("platform"))
+            .and_then(|n| n.as_str())
+            .unwrap_or("");
+        if !platform.eq_ignore_ascii_case("iOS") {
+            continue;
+        }
         let name = dev
             .get("deviceProperties")
             .and_then(|p| p.get("name"))
@@ -799,43 +857,58 @@ pub fn discover_coredevice_phones() -> Vec<DeviceDescriptor> {
             .or_else(|| dev.get("identifier").and_then(|n| n.as_str()))
             .unwrap_or("unknown")
             .to_string();
-        let platform = dev
-            .get("hardwareProperties")
-            .and_then(|p| p.get("platform"))
+        let pairing = dev
+            .get("connectionProperties")
+            .and_then(|p| p.get("pairingState"))
             .and_then(|n| n.as_str())
             .unwrap_or("");
-        if !platform.eq_ignore_ascii_case("iOS") {
-            continue;
-        }
         let tunnel_state = dev
             .get("connectionProperties")
             .and_then(|p| p.get("tunnelState"))
             .and_then(|n| n.as_str())
             .unwrap_or("");
-        let connected = tunnel_state.eq_ignore_ascii_case("connected")
-            || tunnel_state.eq_ignore_ascii_case("available");
+        let has_transport = dev
+            .get("connectionProperties")
+            .and_then(|p| p.get("transportType"))
+            .and_then(|n| n.as_str())
+            .is_some();
+        let last_seen = dev
+            .get("connectionProperties")
+            .and_then(|p| p.get("lastConnectionDate"))
+            .and_then(|n| n.as_str())
+            .unwrap_or("")
+            .to_string();
 
-        found.push(DeviceDescriptor {
-            device_id: udid,
-            name,
-            transport_name: "coredevice".into(),
-            os_version,
-            capabilities: CapabilityFlags {
-                display_stream: true,
-                hid_touch: true,
-                ax_tree: false,
-                ocr_local: true,
-                app_launch: true,
-                app_intents: false,
-                hardware_buttons: true,
-                app_store_safe: false,
-                zero_phone_install: true,
-                on_device_runtime: false,
+        let connected = pairing.eq_ignore_ascii_case("paired")
+            && !tunnel_state.eq_ignore_ascii_case("unavailable")
+            && (has_transport || tunnel_state.eq_ignore_ascii_case("connected"));
+
+        found.push((
+            last_seen,
+            DeviceDescriptor {
+                device_id: udid,
+                name,
+                transport_name: "coredevice".into(),
+                os_version,
+                capabilities: CapabilityFlags {
+                    display_stream: true,
+                    hid_touch: true,
+                    ax_tree: false,
+                    ocr_local: true,
+                    app_launch: true,
+                    app_intents: false,
+                    hardware_buttons: true,
+                    app_store_safe: false,
+                    zero_phone_install: true,
+                    on_device_runtime: false,
+                },
+                connected,
             },
-            connected,
-        });
+        ));
     }
-    found
+    // Sort most-recently active connected physical iPhone first (e.g. xoxo7).
+    found.sort_by(|a, b| b.1.connected.cmp(&a.1.connected).then_with(|| b.0.cmp(&a.0)));
+    found.into_iter().map(|(_, d)| d).collect()
 }
 
 pub fn discover_booted_simulators() -> Vec<DeviceDescriptor> {

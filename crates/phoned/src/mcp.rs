@@ -59,7 +59,10 @@ impl DaemonController {
         let demo = VirtualDemoTransport::new();
 
         let chosen = initial.unwrap_or_else(|| {
-            if ContinuityMirrorTransport::is_window_visible() {
+            // Always prefer a real physical iPhone over Simulators!
+            if coredevice.descriptor().connected {
+                ActiveTransportKind::CoreDevice
+            } else if ContinuityMirrorTransport::is_window_visible() {
                 ActiveTransportKind::ContinuityMirror
             } else if !crate::transports::discover_booted_simulators().is_empty() {
                 ActiveTransportKind::SimCtl
