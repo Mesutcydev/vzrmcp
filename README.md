@@ -10,13 +10,14 @@
 
 > **New to developer tools?** Start with the plain-English, zero-jargon walkthrough: **[How to Use PhoneLoom (Step-by-Step Guide)](docs/HOW_TO_USE.md)**.
 
-## Downloads (`v0.1.0`)
+## Downloads (`v0.2.0`)
 
 | Download | Platform | What's Inside |
 | :--- | :--- | :--- |
-| **[`Vezir-sideload-entitled-1.0-81.ipa`](https://github.com/Mesutcydev/phoneloom/releases/download/v0.1.0/Vezir-sideload-entitled-1.0-81.ipa)** | iOS 27+ (Sideload) | Verified ad-hoc sideloadable Vezir IPA (`RESEARCH_MODE`, AltStore / SideStore / Sideloadly re-sign ready) |
-| **[`PhoneLoom-Bridge-macOS-v0.3.0.zip`](https://github.com/Mesutcydev/phoneloom/releases/download/v0.1.0/PhoneLoom-Bridge-macOS-v0.3.0.zip)** | macOS 15+ (Apple Silicon) | Ready-to-run `PhoneLoom Bridge.app` with ON/OFF switch, embedded Titanium Live Console, QR pairing & Menu Bar |
-| **[`SHA256SUMS.txt`](https://github.com/Mesutcydev/phoneloom/releases/download/v0.1.0/SHA256SUMS.txt)** | All | SHA-256 verification checksums |
+| **[`Vezir-sideload-universal-1.0-81.ipa`](https://github.com/Mesutcydev/phoneloom/releases/download/v0.2.0/Vezir-sideload-universal-1.0-81.ipa)** | **iOS 27+ (Recommended Sideload)** | Clean universal IPA (no restricted entitlements, 1 App ID, no ExtensionKit issues) — works with AltStore, SideStore, Sideloadly, Feather & Free Apple IDs |
+| **[`Vezir-sideload-entitled-1.0-81.ipa`](https://github.com/Mesutcydev/phoneloom/releases/download/v0.2.0/Vezir-sideload-entitled-1.0-81.ipa)** | iOS 27+ (Entitled Certs Only) | Full-entitlement IPA with Share/Downloads/Translate extensions (requires matching paid Apple Developer entitlements or TrollStore) |
+| **[`PhoneLoom-Bridge-macOS-v0.4.0-Phase2.zip`](https://github.com/Mesutcydev/phoneloom/releases/download/v0.2.0/PhoneLoom-Bridge-macOS-v0.4.0-Phase2.zip)** | macOS 15+ (Apple Silicon) | Ready-to-run `PhoneLoom Bridge.app` with ON/OFF switch, live iPhone Mirroring + Simulator drivers, embedded Titanium Live Console, QR pairing & Menu Bar |
+| **[`SHA256SUMS.txt`](https://github.com/Mesutcydev/phoneloom/releases/download/v0.2.0/SHA256SUMS.txt)** | All | SHA-256 verification checksums |
 
 ---
 
