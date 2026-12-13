@@ -263,6 +263,9 @@ pub enum ActionCommand {
     LaunchApp {
         bundle_id: String,
     },
+    OpenUrl {
+        url: String,
+    },
     RunIntent {
         intent_name: String,
         payload_json: String,
@@ -282,6 +285,7 @@ impl ActionCommand {
             Self::TypeText { .. } => "type_text",
             Self::PressButton { .. } => "press_button",
             Self::LaunchApp { .. } => "launch_app",
+            Self::OpenUrl { .. } => "open_url",
             Self::RunIntent { .. } => "run_intent",
             Self::Wait { .. } => "wait",
         }

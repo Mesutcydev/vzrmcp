@@ -403,6 +403,22 @@ impl DeviceTransport for SimCtlTransport {
         latest: Option<&ScreenSnapshot>,
     ) -> Result<ActionOutcome, TransportError> {
         let seq = self.frame_seq.load(Ordering::SeqCst);
+        if let ActionCommand::OpenUrl { url } = action {
+            let out = Command::new("xcrun")
+                .args(["simctl", "openurl", "booted", url])
+                .output()
+                .map_err(|e| TransportError::ExecutionFailed(e.to_string()))?;
+            if !out.status.success() {
+                return Err(TransportError::ExecutionFailed(
+                    String::from_utf8_lossy(&out.stderr).trim().to_string(),
+                ));
+            }
+            return Ok(ActionOutcome {
+                ok: true,
+                message: format!("Opened {url} in booted iOS Simulator."),
+                frame_seq: seq,
+            });
+        }
         if let ActionCommand::LaunchApp { bundle_id } = action {
             let out = Command::new("xcrun")
                 .args(["simctl", "launch", "booted", bundle_id])
@@ -542,6 +558,32 @@ impl DeviceTransport for CoreDeviceTransport {
     ) -> Result<ActionOutcome, TransportError> {
         let desc = self.descriptor();
         let seq = self.frame_seq.load(Ordering::SeqCst);
+        if let ActionCommand::OpenUrl { url } = action {
+            let out = Command::new("xcrun")
+                .args([
+                    "devicectl",
+                    "device",
+                    "process",
+                    "launch",
+                    "--device",
+                    &desc.device_id,
+                    "--payload-url",
+                    url,
+                    "com.apple.mobilesafari",
+                ])
+                .output()
+                .map_err(|e| TransportError::ExecutionFailed(e.to_string()))?;
+            if !out.status.success() {
+                return Err(TransportError::ExecutionFailed(
+                    String::from_utf8_lossy(&out.stderr).trim().to_string(),
+                ));
+            }
+            return Ok(ActionOutcome {
+                ok: true,
+                message: format!("Opened {url} in Safari on physical iPhone '{}'.", desc.name),
+                frame_seq: seq,
+            });
+        }
         if let ActionCommand::LaunchApp { bundle_id } = action {
             let out = Command::new("xcrun")
                 .args([
@@ -774,6 +816,7 @@ impl DeviceTransport for VirtualDemoTransport {
                 format!("Typed {} chars (submit={submit}).", text.len())
             }
             ActionCommand::LaunchApp { bundle_id } => format!("Launched {bundle_id}."),
+            ActionCommand::OpenUrl { url } => format!("Opened {url} in Safari."),
             ActionCommand::PressButton { button } => format!("Pressed {}.", button.as_str()),
             ActionCommand::LongPress { .. } => "Executed long press.".into(),
             ActionCommand::RunIntent { intent_name, .. } => format!("Ran AppIntent {intent_name}."),

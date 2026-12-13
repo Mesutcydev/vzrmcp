@@ -347,17 +347,92 @@ pub fn parse_action_command(args: &JsonValue) -> Result<ActionCommand, String> {
                 .ok_or("Invalid hardware button")?;
             Ok(ActionCommand::PressButton { button: b })
         }
-        "launch_app" => Ok(ActionCommand::LaunchApp {
-            bundle_id: args
+        "launch_app" | "open_app" | "launch" => {
+            // If a URL was passed alongside Safari, directly open the URL in Safari!
+            if let Some(raw_url) = args.get("url").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+                return Ok(ActionCommand::OpenUrl {
+                    url: normalize_url(raw_url),
+                });
+            }
+            let raw = args
                 .get("bundle_id")
+                .or_else(|| args.get("app"))
+                .or_else(|| args.get("name"))
+                .or_else(|| args.get("text"))
+                .or_else(|| args.get("ref"))
                 .and_then(|v| v.as_str())
-                .ok_or("Missing 'bundle_id'")?
-                .to_string(),
-        }),
+                .ok_or("Missing 'bundle_id' or 'app' (e.g. 'safari' or 'com.apple.mobilesafari')")?;
+            Ok(ActionCommand::LaunchApp {
+                bundle_id: resolve_app_bundle_id(raw),
+            })
+        }
+        "open_url" | "navigate" | "browse" | "open" => {
+            if let Some(raw_url) = args
+                .get("url")
+                .or_else(|| args.get("text"))
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+            {
+                return Ok(ActionCommand::OpenUrl {
+                    url: normalize_url(raw_url),
+                });
+            }
+            if action == "open" {
+                if let Some(raw_app) = args
+                    .get("bundle_id")
+                    .or_else(|| args.get("app"))
+                    .or_else(|| args.get("name"))
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    return Ok(ActionCommand::LaunchApp {
+                        bundle_id: resolve_app_bundle_id(raw_app),
+                    });
+                }
+            }
+            Err("Missing 'url' (e.g. 'https://mesut.uk')".to_string())
+        }
         "wait" => Ok(ActionCommand::Wait {
             duration_ms: args.get("duration_ms").and_then(|v| v.as_u64()).unwrap_or(500) as u32,
         }),
         other => Err(format!("Unsupported action '{other}'.")),
+    }
+}
+
+fn normalize_url(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.contains("://") {
+        trimmed.to_string()
+    } else {
+        format!("https://{trimmed}")
+    }
+}
+
+fn resolve_app_bundle_id(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.contains('.') && !trimmed.contains(' ') {
+        return trimmed.to_string();
+    }
+    match trimmed.to_ascii_lowercase().as_str() {
+        "safari" | "browser" => "com.apple.mobilesafari".into(),
+        "settings" | "ayarlar" => "com.apple.Preferences".into(),
+        "calculator" | "hesap makinesi" => "com.apple.calculator".into(),
+        "messages" | "mesajlar" => "com.apple.MobileSMS".into(),
+        "mail" => "com.apple.mobilemail".into(),
+        "notes" | "notlar" => "com.apple.mobilenotes".into(),
+        "maps" | "haritalar" => "com.apple.Maps".into(),
+        "photos" | "fotoğraflar" | "fotograflar" => "com.apple.mobileslideshow".into(),
+        "camera" | "kamera" => "com.apple.camera".into(),
+        "calendar" | "takvim" => "com.apple.mobilecal".into(),
+        "clock" | "saat" => "com.apple.mobiletimer".into(),
+        "weather" | "hava durumu" => "com.apple.weather".into(),
+        "music" | "müzik" | "muzik" => "com.apple.Music".into(),
+        "app store" | "appstore" => "com.apple.AppStore".into(),
+        "vezir" => "com.vezir.mesut".into(),
+        "youtube" => "com.google.ios.youtube".into(),
+        "whatsapp" => "net.whatsapp.WhatsApp".into(),
+        "instagram" => "com.burbn.instagram".into(),
+        _ => trimmed.to_string(),
     }
 }
 
@@ -421,16 +496,18 @@ pub fn mcp_tool_definitions() -> JsonValue {
             ),
             tool(
                 "phone_act",
-                "Execute a phone action (tap, swipe, type_text, launch_app, press_button) gated by PhoneLoom's deterministic Policy Firewall.",
+                "Execute a phone action (open_url, launch_app, tap, swipe, type_text, press_button) gated by PhoneLoom's Policy Firewall.",
                 false,
                 false,
                 vec![
-                    ("action", prop("string", "Action kind: tap, swipe, type_text, launch_app, press_button, wait")),
+                    ("action", prop("string", "Action kind: open_url, launch_app, tap, swipe, type_text, press_button, wait")),
+                    ("url", prop("string", "Web URL to open directly in Safari (for open_url, e.g. https://mesut.uk)")),
+                    ("app", prop("string", "Friendly app name (for launch_app, e.g. safari, notes, maps, calculator, vezir)")),
+                    ("bundle_id", prop("string", "Optional exact bundle ID (e.g. com.apple.mobilesafari)")),
                     ("ref", prop("string", "Element ref from phone_observe (e.g. e1)")),
                     ("x", prop("integer", "Normalized X coordinate 0..1000")),
                     ("y", prop("integer", "Normalized Y coordinate 0..1000")),
                     ("text", prop("string", "Text to type for type_text")),
-                    ("bundle_id", prop("string", "App bundle ID for launch_app")),
                     ("button", prop("string", "Hardware button: home, lock, volume_up, volume_down, action, siri")),
                     ("approval_ticket_id", prop("string", "One-time ticket ID approved by a human for high-risk actions")),
                 ],

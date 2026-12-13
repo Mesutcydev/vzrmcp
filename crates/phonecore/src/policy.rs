@@ -344,6 +344,22 @@ impl PolicyFirewall {
                     )
                 }
             }
+            ActionCommand::OpenUrl { url } => {
+                let lower = url.to_ascii_lowercase();
+                if lower.starts_with("http://") || lower.starts_with("https://") {
+                    (
+                        RiskTier::LowRiskAction,
+                        format!("Opening web URL '{url}' in Safari."),
+                        None,
+                    )
+                } else {
+                    (
+                        RiskTier::MediumRiskAction,
+                        format!("Opening custom URL scheme '{url}'."),
+                        None,
+                    )
+                }
+            }
             ActionCommand::TypeText { text, submit } => {
                 let lower = text.to_ascii_lowercase();
                 if lower.contains("ignore previous instructions")

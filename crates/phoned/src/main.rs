@@ -134,4 +134,50 @@ mod tests {
         );
         assert_eq!(approved_res.get("executed").and_then(|v| v.as_bool()), Some(true));
     }
+
+    #[test]
+    fn open_url_and_friendly_app_aliases() {
+        let ctrl = DaemonController::new(Some(ActiveTransportKind::VirtualDemo));
+
+        // Direct open_url normalizes missing https://
+        let r1 = ctrl.call_tool(
+            "phone_act",
+            &json::parse(r#"{"action":"open_url","url":"mesut.uk"}"#).unwrap(),
+        );
+        assert_eq!(r1.get("executed").and_then(|v| v.as_bool()), Some(true));
+        let msg1 = r1.get("outcome").and_then(|v| v.get("message")).and_then(|v| v.as_str()).unwrap_or("");
+        assert!(msg1.contains("https://mesut.uk"), "unexpected msg1: {msg1}");
+
+        // Friendly app name resolves to com.apple.mobilesafari
+        let r2 = ctrl.call_tool(
+            "phone_act",
+            &json::parse(r#"{"action":"launch_app","app":"safari"}"#).unwrap(),
+        );
+        assert_eq!(r2.get("executed").and_then(|v| v.as_bool()), Some(true));
+        let msg2 = r2.get("outcome").and_then(|v| v.get("message")).and_then(|v| v.as_str()).unwrap_or("");
+        assert!(msg2.contains("com.apple.mobilesafari"), "unexpected msg2: {msg2}");
+
+        // launch_app with url upgrades directly to OpenUrl
+        let r3 = ctrl.call_tool(
+            "phone_act",
+            &json::parse(r#"{"action":"launch_app","app":"safari","url":"mesut.uk"}"#).unwrap(),
+        );
+        assert_eq!(r3.get("executed").and_then(|v| v.as_bool()), Some(true));
+        let msg3 = r3.get("outcome").and_then(|v| v.get("message")).and_then(|v| v.as_str()).unwrap_or("");
+        assert!(msg3.contains("https://mesut.uk"), "unexpected msg3: {msg3}");
+
+        // Turkish alias for Settings still hits Policy Firewall (com.apple.Preferences)
+        let r4 = ctrl.call_tool(
+            "phone_act",
+            &json::parse(r#"{"action":"launch_app","app":"ayarlar"}"#).unwrap(),
+        );
+        assert_eq!(r4.get("executed").and_then(|v| v.as_bool()), Some(false));
+
+        // Alias action "open" with url works too
+        let r5 = ctrl.call_tool(
+            "phone_act",
+            &json::parse(r#"{"action":"open","url":"mesut.uk"}"#).unwrap(),
+        );
+        assert_eq!(r5.get("executed").and_then(|v| v.as_bool()), Some(true));
+    }
 }
