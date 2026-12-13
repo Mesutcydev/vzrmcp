@@ -10,7 +10,7 @@ use std::thread;
 
 use phonecore::json::{self, JsonValue};
 
-use crate::mcp::{handle_mcp_jsonrpc, parse_action_command, DaemonController};
+use crate::mcp::{handle_mcp_jsonrpc, parse_action_command, ActiveTransportKind, DaemonController};
 
 const WEB_CONSOLE_HTML: &str = include_str!("../../../apps/web-console/index.html");
 
@@ -149,6 +149,22 @@ fn handle_connection(
                 None,
             ),
         },
+        ("GET", "/api/v1/frame.jpg") => match ctrl.capture_frame_jpeg() {
+            Ok(bytes) => write_response(
+                &mut stream,
+                "200 OK",
+                "image/jpeg",
+                &bytes,
+                None,
+            ),
+            Err(e) => write_json(
+                &mut stream,
+                "503 Service Unavailable",
+                &JsonValue::object(vec![("error", JsonValue::String(e))]),
+                None,
+            ),
+        },
+        ("GET", "/api/v1/stream.mjpeg") => serve_mjpeg_stream(&mut stream, &ctrl),
         ("POST", "/api/v1/observe") => match ctrl.observe() {
             Ok(snap) => write_json(&mut stream, "200 OK", &snap.to_json(), None),
             Err(e) => write_json(
@@ -229,6 +245,70 @@ fn handle_connection(
     }
 }
 
+fn serve_mjpeg_stream(stream: &mut TcpStream, ctrl: &DaemonController) -> std::io::Result<()> {
+    // Verify at least one frame can be captured before sending 200 OK multipart headers.
+    let first_frame = match ctrl.capture_frame_jpeg() {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            return write_json(
+                stream,
+                "503 Service Unavailable",
+                &JsonValue::object(vec![("error", JsonValue::String(e))]),
+                None,
+            );
+        }
+    };
+
+    let _ = stream.set_nodelay(true);
+    let header = "HTTP/1.1 200 OK\r\n\
+Content-Type: multipart/x-mixed-replace; boundary=phoneloomframe\r\n\
+Cache-Control: no-store, no-cache, must-revalidate\r\n\
+Pragma: no-cache\r\n\
+Connection: close\r\n\r\n";
+    stream.write_all(header.as_bytes())?;
+
+    let write_frame = |s: &mut TcpStream, jpeg: &[u8]| -> std::io::Result<()> {
+        let part_hdr = format!(
+            "--phoneloomframe\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\n\r\n",
+            jpeg.len()
+        );
+        s.write_all(part_hdr.as_bytes())?;
+        s.write_all(jpeg)?;
+        s.write_all(b"\r\n")?;
+        s.flush()
+    };
+
+    write_frame(stream, &first_frame)?;
+
+    let mut consecutive_errors = 0u8;
+    loop {
+        let pace_ms = match ctrl.active_kind() {
+            ActiveTransportKind::ContinuityMirror => 50,
+            ActiveTransportKind::SimCtl => 70,
+            ActiveTransportKind::CoreDevice => 80,
+            ActiveTransportKind::VirtualDemo => break,
+        };
+        thread::sleep(std::time::Duration::from_millis(pace_ms));
+
+        match ctrl.capture_frame_jpeg() {
+            Ok(jpeg) => {
+                consecutive_errors = 0;
+                if write_frame(stream, &jpeg).is_err() {
+                    break;
+                }
+            }
+            Err(_) => {
+                consecutive_errors += 1;
+                if consecutive_errors >= 5 {
+                    break;
+                }
+                thread::sleep(std::time::Duration::from_millis(500));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn write_json(
     stream: &mut TcpStream,
     status: &str,
@@ -257,7 +337,7 @@ fn write_response(
         None => String::new(),
     };
     let header = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\n{session_hdr}Content-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nCache-Control: no-store\r\n{session_hdr}Content-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     );
     stream.write_all(header.as_bytes())?;

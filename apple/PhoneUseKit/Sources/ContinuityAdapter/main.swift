@@ -52,14 +52,27 @@ struct ContinuityAdapterMain {
             }
 
         case "observe":
-            await handleObserve(target: target, withImage: withImage)
+            await handleObserve(
+                target: target,
+                withImage: withImage,
+                noOCR: args.contains("--no-ocr"),
+                accurate: args.contains("--accurate")
+            )
+
+        case "frame":
+            await handleFrame(target: target)
 
         case "ocr-file":
             guard args.count >= 2 else {
                 print("{\"error\":\"Missing PNG path\"}")
                 return
             }
-            handleOCRFile(path: args[1], withImage: withImage)
+            handleOCRFile(
+                path: args[1],
+                withImage: withImage,
+                noOCR: args.contains("--no-ocr"),
+                accurate: args.contains("--accurate")
+            )
 
         case "tap":
             guard args.count >= 3, let nx = Int(args[1]), let ny = Int(args[2]) else {
@@ -162,41 +175,63 @@ struct ContinuityAdapterMain {
 
     // MARK: - Observation & Vision OCR
 
-    static func handleObserve(target: TargetKind, withImage: Bool) async {
+    static func captureWindowImage(target: TargetKind, maxWidth: Int = 720) async throws -> CGImage? {
+        let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+        guard let window = content.windows.first(where: { win in
+            let name = win.owningApplication?.applicationName ?? ""
+            let bundle = win.owningApplication?.bundleIdentifier ?? ""
+            return matchesWindow(ownerName: name, bundleId: bundle, target: target)
+                && win.frame.width > 150 && win.frame.height > 300
+        }) else {
+            return nil
+        }
+
+        let filter = SCContentFilter(desktopIndependentWindow: window)
+        let config = SCStreamConfiguration()
+        let aspect = window.frame.height / max(1.0, window.frame.width)
+        let targetW = min(Int(window.frame.width * 2), maxWidth)
+        config.width = max(160, targetW)
+        config.height = max(240, Int(Double(config.width) * Double(aspect)))
+        config.showsCursor = false
+
+        return try await SCScreenshotManager.captureImage(
+            contentFilter: filter,
+            configuration: config
+        )
+    }
+
+    static func handleFrame(target: TargetKind) async {
         do {
-            let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
-            guard let window = content.windows.first(where: { win in
-                let name = win.owningApplication?.applicationName ?? ""
-                let bundle = win.owningApplication?.bundleIdentifier ?? ""
-                return matchesWindow(ownerName: name, bundleId: bundle, target: target)
-                    && win.frame.width > 150 && win.frame.height > 300
-            }) else {
+            guard let cgImage = try await captureWindowImage(target: target, maxWidth: 640),
+                  let jpeg = encodeDownscaledJPEGData(cgImage: cgImage, maxWidth: 640, quality: 0.76) else {
+                exit(1)
+            }
+            FileHandle.standardOutput.write(jpeg)
+        } catch {
+            exit(1)
+        }
+    }
+
+    static func handleObserve(target: TargetKind, withImage: Bool, noOCR: Bool, accurate: Bool) async {
+        do {
+            guard let cgImage = try await captureWindowImage(target: target, maxWidth: 720) else {
                 print("{\"error\":\"\(target == .mirror ? "iPhone Mirroring" : "Simulator") window not found.\"}")
                 return
             }
-
-            let filter = SCContentFilter(desktopIndependentWindow: window)
-            let config = SCStreamConfiguration()
-            config.width = Int(window.frame.width * 2)
-            config.height = Int(window.frame.height * 2)
-            config.showsCursor = false
-
-            let cgImage = try await SCScreenshotManager.captureImage(
-                contentFilter: filter,
-                configuration: config
-            )
             emitObserveJSON(
                 cgImage: cgImage,
                 deviceId: target == .mirror ? "continuity-mirror" : "ios-simulator",
                 transport: target == .mirror ? "macos_continuity_mirror" : "simctl",
-                withImage: withImage
+                withImage: withImage,
+                noOCR: noOCR,
+                accurate: accurate
             )
         } catch {
             print("{\"error\":\"\(escapeJSON(error.localizedDescription))\"}")
         }
     }
 
-    static func handleOCRFile(path: String, withImage: Bool) {
+    static func handleOCRFile(path: String, withImage: Bool, noOCR: Bool, accurate: Bool) {
         let url = URL(fileURLWithPath: path)
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
               let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
@@ -207,13 +242,18 @@ struct ContinuityAdapterMain {
             cgImage: cgImage,
             deviceId: "ios-simulator",
             transport: "simctl",
-            withImage: withImage
+            withImage: withImage,
+            noOCR: noOCR,
+            accurate: accurate
         )
     }
 
-    static func emitObserveJSON(cgImage: CGImage, deviceId: String, transport: String, withImage: Bool) {
-        let (elements, redactions) = recognizeNormalizedElements(in: cgImage)
-        let b64 = withImage ? encodeDownscaledJPEG(cgImage: cgImage, maxWidth: 420) : nil
+    static func emitObserveJSON(cgImage: CGImage, deviceId: String, transport: String, withImage: Bool, noOCR: Bool, accurate: Bool) {
+        let workingImage = downscaleImage(cgImage: cgImage, maxWidth: 720) ?? cgImage
+        let (elements, redactions): ([UIElementNode], Int) = noOCR
+            ? ([], 0)
+            : recognizeNormalizedElements(in: workingImage, accurate: accurate)
+        let b64 = withImage ? encodeDownscaledJPEGData(cgImage: workingImage, maxWidth: 640, quality: 0.76)?.base64EncodedString() : nil
         let out = ObserveOutput(
             version: "1.0",
             device_id: deviceId,
@@ -228,10 +268,10 @@ struct ContinuityAdapterMain {
         }
     }
 
-    static func recognizeNormalizedElements(in image: CGImage) -> ([UIElementNode], Int) {
+    static func recognizeNormalizedElements(in image: CGImage, accurate: Bool) -> ([UIElementNode], Int) {
         let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
-        request.usesLanguageCorrection = true
+        request.recognitionLevel = accurate ? .accurate : .fast
+        request.usesLanguageCorrection = accurate
 
         let handler = VNImageRequestHandler(cgImage: image, options: [:])
         try? handler.perform([request])
@@ -263,11 +303,12 @@ struct ContinuityAdapterMain {
         return (elements, redactions)
     }
 
-    static func encodeDownscaledJPEG(cgImage: CGImage, maxWidth: Int) -> String? {
+    static func downscaleImage(cgImage: CGImage, maxWidth: Int) -> CGImage? {
         let w = cgImage.width
         let h = cgImage.height
         guard w > 0, h > 0 else { return nil }
-        let scale = min(1.0, Double(maxWidth) / Double(w))
+        if w <= maxWidth { return cgImage }
+        let scale = Double(maxWidth) / Double(w)
         let outW = max(1, Int(Double(w) * scale))
         let outH = max(1, Int(Double(h) * scale))
 
@@ -280,18 +321,21 @@ struct ContinuityAdapterMain {
             space: CGColorSpaceCreateDeviceRGB(),
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ) else { return nil }
-        ctx.interpolationQuality = .high
+        ctx.interpolationQuality = .medium
         ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: outW, height: outH))
-        guard let scaled = ctx.makeImage() else { return nil }
+        return ctx.makeImage()
+    }
 
+    static func encodeDownscaledJPEGData(cgImage: CGImage, maxWidth: Int, quality: Double) -> Data? {
+        guard let scaled = downscaleImage(cgImage: cgImage, maxWidth: maxWidth) else { return nil }
         let data = NSMutableData()
         guard let dest = CGImageDestinationCreateWithData(data as CFMutableData, UTType.jpeg.identifier as CFString, 1, nil) else {
             return nil
         }
-        let opts: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: 0.68]
+        let opts: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: quality]
         CGImageDestinationAddImage(dest, scaled, opts as CFDictionary)
         guard CGImageDestinationFinalize(dest) else { return nil }
-        return (data as Data).base64EncodedString()
+        return data as Data
     }
 
     // MARK: - Actuation (CoreGraphics Events)

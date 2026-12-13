@@ -154,6 +154,15 @@ impl DaemonController {
         Ok(snap)
     }
 
+    pub fn capture_frame_jpeg(&self) -> Result<Vec<u8>, String> {
+        match *self.active.lock().unwrap() {
+            ActiveTransportKind::ContinuityMirror => self.mirror.capture_frame_jpeg().map_err(|e| e.to_string()),
+            ActiveTransportKind::SimCtl => self.simctl.capture_frame_jpeg().map_err(|e| e.to_string()),
+            ActiveTransportKind::CoreDevice => self.coredevice.capture_frame_jpeg().map_err(|e| e.to_string()),
+            ActiveTransportKind::VirtualDemo => Err("VirtualDemo renders vector UI without MJPEG stream".into()),
+        }
+    }
+
     pub fn act(&self, cmd: ActionCommand, approval_ticket_id: Option<&str>) -> JsonValue {
         let latest = self.frame_slot.latest().map(|(_, s)| s);
         let verdict = {

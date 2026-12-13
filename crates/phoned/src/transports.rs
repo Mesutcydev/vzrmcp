@@ -8,7 +8,16 @@ use std::env;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn unique_temp_path(prefix: &str, ext: &str) -> PathBuf {
+    let n = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    std::env::temp_dir().join(format!("{prefix}_{pid}_{n}.{ext}"))
+}
 
 use phonecore::json::{self, JsonValue};
 use phonecore::redactor;
@@ -278,6 +287,20 @@ impl ContinuityMirrorTransport {
             .and_then(|v| v.get("found").and_then(|f| f.as_bool()))
             .unwrap_or(false)
     }
+
+    pub fn capture_frame_jpeg(&self) -> Result<Vec<u8>, TransportError> {
+        let adapter = find_continuity_adapter().ok_or_else(|| {
+            TransportError::NotConnected("continuity-adapter helper not found".into())
+        })?;
+        let out = Command::new(adapter)
+            .args(["frame", "--target", "mirror"])
+            .output()
+            .map_err(|e| TransportError::ExecutionFailed(e.to_string()))?;
+        if !out.status.success() || out.stdout.is_empty() {
+            return Err(TransportError::NotConnected("iPhone Mirroring window not visible".into()));
+        }
+        Ok(out.stdout)
+    }
 }
 
 impl DeviceTransport for ContinuityMirrorTransport {
@@ -343,6 +366,29 @@ impl SimCtlTransport {
             last_hash: Mutex::new(None),
         }
     }
+
+    pub fn capture_frame_jpeg(&self) -> Result<Vec<u8>, TransportError> {
+        let jpg = unique_temp_path("phoneloom_sim_stream", "jpg");
+        let shot = Command::new("xcrun")
+            .args([
+                "simctl",
+                "io",
+                "booted",
+                "screenshot",
+                "--type=jpeg",
+                jpg.to_string_lossy().as_ref(),
+            ])
+            .output()
+            .map_err(|e| TransportError::ExecutionFailed(e.to_string()))?;
+        if !shot.status.success() {
+            let _ = std::fs::remove_file(&jpg);
+            return Err(TransportError::NotConnected("No booted iOS Simulator found.".into()));
+        }
+        let bytes = std::fs::read(&jpg)
+            .map_err(|e| TransportError::ExecutionFailed(e.to_string()))?;
+        let _ = std::fs::remove_file(&jpg);
+        Ok(bytes)
+    }
 }
 
 impl DeviceTransport for SimCtlTransport {
@@ -376,7 +422,7 @@ impl DeviceTransport for SimCtlTransport {
         let adapter = find_continuity_adapter().ok_or_else(|| {
             TransportError::NotConnected("continuity-adapter helper required for Vision OCR".into())
         })?;
-        let tmp = std::env::temp_dir().join("phoneloom_sim_frame.png");
+        let tmp = unique_temp_path("phoneloom_sim_frame", "png");
         let shot = Command::new("xcrun")
             .args(["simctl", "io", "booted", "screenshot", tmp.to_string_lossy().as_ref()])
             .output()
@@ -470,6 +516,62 @@ impl CoreDeviceTransport {
             .and_then(|v| v.get("found").and_then(|f| f.as_bool()))
             .unwrap_or(false)
     }
+
+    pub fn capture_frame_jpeg(&self) -> Result<Vec<u8>, TransportError> {
+        let desc = self.descriptor();
+        if !desc.connected {
+            return Err(TransportError::NotConnected(
+                "No paired physical iPhone reachable via CoreDevice.".into(),
+            ));
+        }
+        let png = unique_temp_path("phoneloom_cd_stream", "png");
+        let jpg = unique_temp_path("phoneloom_cd_stream", "jpg");
+        let shot = Command::new("xcrun")
+            .args([
+                "devicectl",
+                "device",
+                "capture",
+                "screenshot",
+                "--device",
+                &desc.device_id,
+                "--destination",
+                png.to_string_lossy().as_ref(),
+            ])
+            .output()
+            .map_err(|e| TransportError::ExecutionFailed(format!("devicectl screenshot failed: {e}")))?;
+        if !shot.status.success() {
+            let _ = std::fs::remove_file(&png);
+            let err = String::from_utf8_lossy(&shot.stderr).trim().to_string();
+            return Err(TransportError::ExecutionFailed(format!(
+                "CoreDevice screenshot failed on '{}': {err}",
+                desc.name
+            )));
+        }
+        let conv = Command::new("sips")
+            .args([
+                "-s",
+                "format",
+                "jpeg",
+                "-s",
+                "formatOptions",
+                "74",
+                "-Z",
+                "800",
+                png.to_string_lossy().as_ref(),
+                "--out",
+                jpg.to_string_lossy().as_ref(),
+            ])
+            .output();
+        let _ = std::fs::remove_file(&png);
+        if !matches!(conv, Ok(ref o) if o.status.success()) {
+            let _ = std::fs::remove_file(&jpg);
+            return Err(TransportError::ExecutionFailed("sips JPEG conversion failed".into()));
+        }
+        let bytes = std::fs::read(&jpg)
+            .map_err(|e| TransportError::ExecutionFailed(e.to_string()))?;
+        let _ = std::fs::remove_file(&jpg);
+        Ok(bytes)
+    }
 }
 
 impl DeviceTransport for CoreDeviceTransport {
@@ -509,7 +611,7 @@ impl DeviceTransport for CoreDeviceTransport {
         let adapter = find_continuity_adapter().ok_or_else(|| {
             TransportError::NotConnected("continuity-adapter helper required for Vision OCR".into())
         })?;
-        let tmp = std::env::temp_dir().join("phoneloom_coredevice_frame.png");
+        let tmp = unique_temp_path("phoneloom_coredevice_frame", "png");
         let shot = Command::new("xcrun")
             .args([
                 "devicectl",
@@ -832,26 +934,38 @@ impl DeviceTransport for VirtualDemoTransport {
     }
 }
 
-// MARK: - Device Discovery Helpers
+// MARK: - Device Discovery Helpers (10s TTL Cache to avoid subprocess contention)
+
+const DISCOVERY_CACHE_TTL: Duration = Duration::from_secs(10);
+
+fn coredevice_cache() -> &'static Mutex<Option<(Instant, Vec<DeviceDescriptor>)>> {
+    static CACHE: OnceLock<Mutex<Option<(Instant, Vec<DeviceDescriptor>)>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
+}
+
+fn simulator_cache() -> &'static Mutex<Option<(Instant, Vec<DeviceDescriptor>)>> {
+    static CACHE: OnceLock<Mutex<Option<(Instant, Vec<DeviceDescriptor>)>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
+}
 
 pub fn discover_coredevice_phones() -> Vec<DeviceDescriptor> {
-    let tmp = std::env::temp_dir().join("phoneloom_devicectl.json");
+    if let Ok(guard) = coredevice_cache().lock() {
+        if let Some((ts, ref cached)) = *guard {
+            if ts.elapsed() < DISCOVERY_CACHE_TTL {
+                return cached.clone();
+            }
+        }
+    }
+
     let status = Command::new("xcrun")
-        .args([
-            "devicectl",
-            "list",
-            "devices",
-            "--json-output",
-            tmp.to_string_lossy().as_ref(),
-        ])
+        .args(["devicectl", "list", "devices", "--json-output", "-"])
         .output();
 
     let Ok(out) = status else { return vec![]; };
     if !out.status.success() {
         return vec![];
     }
-    let Ok(raw) = std::fs::read_to_string(&tmp) else { return vec![]; };
-    let _ = std::fs::remove_file(&tmp);
+    let raw = String::from_utf8_lossy(&out.stdout);
 
     let Ok(parsed) = json::parse(&raw) else { return vec![]; };
     let Some(devices) = parsed
@@ -951,10 +1065,21 @@ pub fn discover_coredevice_phones() -> Vec<DeviceDescriptor> {
     }
     // Sort most-recently active connected physical iPhone first (e.g. xoxo7).
     found.sort_by(|a, b| b.1.connected.cmp(&a.1.connected).then_with(|| b.0.cmp(&a.0)));
-    found.into_iter().map(|(_, d)| d).collect()
+    let result: Vec<DeviceDescriptor> = found.into_iter().map(|(_, d)| d).collect();
+    if let Ok(mut guard) = coredevice_cache().lock() {
+        *guard = Some((Instant::now(), result.clone()));
+    }
+    result
 }
 
 pub fn discover_booted_simulators() -> Vec<DeviceDescriptor> {
+    if let Ok(guard) = simulator_cache().lock() {
+        if let Some((ts, ref cached)) = *guard {
+            if ts.elapsed() < DISCOVERY_CACHE_TTL {
+                return cached.clone();
+            }
+        }
+    }
     let Ok(out) = Command::new("xcrun")
         .args(["simctl", "list", "devices", "booted", "-j"])
         .output()
@@ -1003,6 +1128,9 @@ pub fn discover_booted_simulators() -> Vec<DeviceDescriptor> {
                 });
             }
         }
+    }
+    if let Ok(mut guard) = simulator_cache().lock() {
+        *guard = Some((Instant::now(), found.clone()));
     }
     found
 }

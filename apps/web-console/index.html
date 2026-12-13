@@ -230,6 +230,39 @@
     .btn:active { transform: scale(0.96); }
     .btn.primary { background: var(--accent); color: #fff; }
     .btn.primary:hover { background: #2563eb; }
+    .btn.live-on {
+      background: rgba(52, 211, 153, 0.16);
+      color: var(--emerald);
+      border-color: rgba(52, 211, 153, 0.42);
+    }
+    .btn.live-on:hover { background: rgba(52, 211, 153, 0.25); }
+    .btn.toggled {
+      background: rgba(59, 130, 246, 0.2);
+      color: #93c5fd;
+      border-color: rgba(59, 130, 246, 0.45);
+    }
+    .live-dot {
+      display: inline-block;
+      width: 6px; height: 6px;
+      border-radius: 50%;
+      background: currentColor;
+      margin-right: 5px;
+      vertical-align: middle;
+    }
+    @keyframes tapRipple {
+      0% { transform: translate(-50%, -50%) scale(0.3); opacity: 0.9; }
+      100% { transform: translate(-50%, -50%) scale(1.8); opacity: 0; }
+    }
+    .tap-ripple {
+      position: absolute;
+      width: 32px; height: 32px;
+      border-radius: 50%;
+      border: 2px solid var(--accent);
+      background: rgba(59, 130, 246, 0.25);
+      pointer-events: none;
+      z-index: 20;
+      animation: tapRipple 380ms ease-out forwards;
+    }
     .btn.approve { background: rgba(52, 211, 153, 0.18); color: var(--emerald); border-color: rgba(52, 211, 153, 0.4); border-radius: 8px; }
     .btn.approve:hover { background: rgba(52, 211, 153, 0.28); }
     .btn.reject { background: rgba(248, 113, 113, 0.14); color: var(--crimson); border-color: rgba(248, 113, 113, 0.35); border-radius: 8px; }
@@ -309,22 +342,23 @@
     <!-- Center: Sculpted iPhone Interactive Viewport -->
     <section class="center-pane">
       <div class="iphone-bezel">
-        <div class="iphone-screen">
-          <div class="dynamic-island"><div class="island-lens"></div></div>
-          <img id="live-frame" alt="" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:none;pointer-events:none;opacity:0.92;" />
-          <div class="grid-overlay"></div>
+        <div class="iphone-screen" id="iphone-screen">
+          <div class="dynamic-island" id="fake-island"><div class="island-lens"></div></div>
+          <img id="live-frame" alt="" style="position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#000;display:none;pointer-events:none;" />
+          <div class="grid-overlay" id="fake-grid"></div>
           <div id="stage" style="position:absolute;inset:0;"></div>
-          <div class="home-indicator"></div>
+          <div class="home-indicator" id="fake-home"></div>
         </div>
       </div>
 
       <div class="stage-dock">
-        <button class="btn primary" onclick="observe()">Observe</button>
+        <button id="live-btn" class="btn" onclick="toggleStream()"><span class="live-dot"></span>Live</button>
+        <button id="observe-btn" class="btn primary" onclick="observe(true)">Observe</button>
+        <button id="ocr-btn" class="btn" onclick="toggleOCR()">OCR</button>
         <button class="btn" onclick="sendSwipe()">Scroll</button>
         <button class="btn" onclick="pressHome()">Home</button>
-        <button class="btn" onclick="refreshAll()">Sync</button>
       </div>
-      <div id="status-strip" class="stat-bar">Click any element inside the iPhone to test the Policy Firewall</div>
+      <div id="status-strip" class="stat-bar">Connecting to PhoneLoom…</div>
     </section>
 
     <!-- Right: Policy Firewall & Live Audit Log -->
@@ -347,6 +381,11 @@
 
   <script>
     let lastTicketMeta = {};
+    let activeTransportName = '';
+    let isStreaming = false;
+    let showOCROverlay = false;
+    let lastSnapshot = null;
+    let observeInFlight = false;
 
     function logLine(msg) {
       const el = document.getElementById('log');
@@ -362,15 +401,93 @@
       return res.json();
     }
 
+    function setFakeChromeVisible(visible) {
+      const d = visible ? '' : 'none';
+      document.getElementById('fake-island').style.display = d;
+      document.getElementById('fake-grid').style.display = d;
+      document.getElementById('fake-home').style.display = d;
+    }
+
+    function updateControlButtons() {
+      const liveBtn = document.getElementById('live-btn');
+      liveBtn.className = 'btn' + (isStreaming ? ' live-on' : '');
+      liveBtn.innerHTML = `<span class="live-dot"></span>${isStreaming ? 'Live' : 'Stream'}`;
+
+      const ocrBtn = document.getElementById('ocr-btn');
+      ocrBtn.className = 'btn' + (showOCROverlay ? ' toggled' : '');
+      ocrBtn.textContent = showOCROverlay ? 'OCR On' : 'OCR';
+    }
+
+    function startStream() {
+      if (activeTransportName === 'virtual_demo') {
+        stopStream();
+        return;
+      }
+      const img = document.getElementById('live-frame');
+      isStreaming = true;
+      updateControlButtons();
+      setFakeChromeVisible(false);
+      img.onload = () => {
+        img.style.display = 'block';
+        document.getElementById('status-strip').textContent =
+          `Live stream active (${activeTransportName}) · Click screen to tap`;
+      };
+      img.onerror = () => {
+        if (!isStreaming) return;
+        isStreaming = false;
+        updateControlButtons();
+        document.getElementById('status-strip').textContent =
+          `Stream paused (${activeTransportName}) — click Live to reconnect`;
+      };
+      img.src = `/api/v1/stream.mjpeg?t=${Date.now()}`;
+      img.style.display = 'block';
+      logLine(`stream started → /api/v1/stream.mjpeg (${activeTransportName})`);
+    }
+
+    function stopStream() {
+      const img = document.getElementById('live-frame');
+      isStreaming = false;
+      updateControlButtons();
+      img.onload = null;
+      img.onerror = null;
+      if (img.src && img.src.includes('stream.mjpeg')) {
+        img.src = '';
+      }
+      if (activeTransportName === 'virtual_demo') {
+        img.style.display = 'none';
+        setFakeChromeVisible(true);
+      }
+    }
+
+    function toggleStream() {
+      if (isStreaming) {
+        stopStream();
+        document.getElementById('status-strip').textContent = 'Live stream paused';
+        logLine('stream paused');
+      } else {
+        startStream();
+      }
+    }
+
+    function toggleOCR() {
+      showOCROverlay = !showOCROverlay;
+      updateControlButtons();
+      if (lastSnapshot) {
+        renderStage(lastSnapshot);
+      } else if (showOCROverlay) {
+        observe(true);
+      }
+    }
+
     async function loadDevices() {
       const data = await api('/api/v1/devices');
       const list = data.devices || [];
-      const activeTransport = data.active_transport || '';
+      activeTransportName = data.active_transport || '';
       document.getElementById('device-count').textContent = `${list.length} found`;
       const box = document.getElementById('devices');
       box.innerHTML = '';
       list.slice(0, 8).forEach((d) => {
-        const isActive = d.transport === activeTransport;
+        const isActive = d.transport === activeTransportName;
         const row = document.createElement('div');
         row.className = 'device-row' + (isActive ? ' active' : '');
         row.style.cursor = 'pointer';
@@ -394,42 +511,77 @@
     }
 
     async function selectTransport(transportName) {
+      stopStream();
       const res = await api('/api/v1/transport/select', {
         method: 'POST',
         body: JSON.stringify({ transport: transportName })
       });
       logLine(`switch transport → ${res.active_transport || res.error}`);
       await loadDevices();
-      await observe();
+      if (activeTransportName === 'virtual_demo') {
+        showOCROverlay = true;
+        updateControlButtons();
+        await observe(true);
+      } else {
+        showOCROverlay = false;
+        updateControlButtons();
+        renderStage({ elements: [] });
+        startStream();
+      }
     }
 
-    async function observe() {
-      const snap = await api('/api/v1/observe', { method: 'POST', body: '{}' });
-      if (snap.error) {
-        document.getElementById('status-strip').textContent = snap.error;
-        logLine(`observe error → ${snap.error}`);
-        return;
-      }
-      document.getElementById('frame-badge').textContent = `Frame #${snap.frame_seq}`;
-      document.getElementById('redaction-badge').textContent = `${(snap.redactions || []).length} redacted`;
-      const copy = { ...snap };
-      if (copy.screenshot_b64) copy.screenshot_b64 = `<jpeg ${copy.screenshot_b64.length} b64 chars>`;
-      document.getElementById('snapshot-json').textContent = JSON.stringify(copy, null, 2);
+    async function observe(revealBoxes = true) {
+      if (observeInFlight) return;
+      observeInFlight = true;
+      const btn = document.getElementById('observe-btn');
+      btn.textContent = 'Observing…';
+      const t0 = performance.now();
+      try {
+        const snap = await api('/api/v1/observe', { method: 'POST', body: '{}' });
+        const sec = ((performance.now() - t0) / 1000).toFixed(2);
+        if (snap.error) {
+          document.getElementById('status-strip').textContent = snap.error;
+          logLine(`observe error → ${snap.error}`);
+          return;
+        }
+        lastSnapshot = snap;
+        if (revealBoxes || snap.transport === 'virtual_demo') {
+          showOCROverlay = true;
+          updateControlButtons();
+        }
+        document.getElementById('frame-badge').textContent = `Frame #${snap.frame_seq}`;
+        document.getElementById('redaction-badge').textContent = `${(snap.redactions || []).length} redacted`;
+        const copy = { ...snap };
+        if (copy.screenshot_b64) copy.screenshot_b64 = `<jpeg ${copy.screenshot_b64.length} b64 chars>`;
+        document.getElementById('snapshot-json').textContent = JSON.stringify(copy, null, 2);
 
-      const img = document.getElementById('live-frame');
-      if (snap.screenshot_b64) {
-        img.src = 'data:image/jpeg;base64,' + snap.screenshot_b64;
-        img.style.display = 'block';
-      } else {
-        img.style.display = 'none';
+        const img = document.getElementById('live-frame');
+        if (!isStreaming) {
+          if (snap.screenshot_b64) {
+            img.src = 'data:image/jpeg;base64,' + snap.screenshot_b64;
+            img.style.display = 'block';
+            setFakeChromeVisible(false);
+          } else {
+            img.style.display = 'none';
+            setFakeChromeVisible(true);
+          }
+        }
+        renderStage(snap);
+        document.getElementById('status-strip').textContent =
+          `Observed in ${sec}s · ${(snap.elements || []).length} OCR nodes · ${(snap.redactions || []).length} redacted`;
+        logLine(`observe (${snap.transport}) → frame #${snap.frame_seq} in ${sec}s · ${(snap.elements || []).length} nodes`);
+      } finally {
+        observeInFlight = false;
+        btn.textContent = 'Observe';
       }
-      renderStage(snap);
-      logLine(`observe (${snap.transport}) → frame #${snap.frame_seq} · ${(snap.elements || []).length} nodes · ${(snap.redactions || []).length} redactions`);
     }
 
     function renderStage(snap) {
       const stage = document.getElementById('stage');
       stage.innerHTML = '';
+      if (!showOCROverlay && activeTransportName !== 'virtual_demo') {
+        return;
+      }
       (snap.elements || []).forEach(el => {
         const [x1, y1, x2, y2] = el.box;
         const isHighRisk = /pay|buy|delete|transfer|checkout|erase/i.test(el.label);
@@ -440,10 +592,36 @@
         node.style.width = `${Math.max(8, (x2 - x1) / 10)}%`;
         node.style.height = `${Math.max(4.5, (y2 - y1) / 10)}%`;
         node.innerHTML = `<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${el.label}</span><span class="el-ref">${el.ref}</span>`;
-        node.onclick = () => tapElement(el.ref, el.label);
+        node.onclick = (e) => {
+          e.stopPropagation();
+          tapElement(el.ref, el.label);
+        };
         stage.appendChild(node);
       });
     }
+
+    document.getElementById('iphone-screen').addEventListener('click', async (ev) => {
+      if (ev.target.closest('.el-box')) return;
+      if (activeTransportName === 'virtual_demo') return;
+      const rect = ev.currentTarget.getBoundingClientRect();
+      const nx = Math.max(0, Math.min(1000, Math.round(((ev.clientX - rect.left) / rect.width) * 1000)));
+      const ny = Math.max(0, Math.min(1000, Math.round(((ev.clientY - rect.top) / rect.height) * 1000)));
+
+      const ripple = document.createElement('div');
+      ripple.className = 'tap-ripple';
+      ripple.style.left = `${ev.clientX - rect.left}px`;
+      ripple.style.top = `${ev.clientY - rect.top}px`;
+      ev.currentTarget.appendChild(ripple);
+      setTimeout(() => ripple.remove(), 400);
+
+      const res = await api('/api/v1/act', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'tap', x: nx, y: ny })
+      });
+      const detail = res.outcome?.message || res.error || res.verdict?.decision || 'sent';
+      document.getElementById('status-strip').textContent = `tap(${nx}, ${ny}) → ${detail}`;
+      logLine(`tap(${nx}, ${ny}) → ${detail}`);
+    });
 
     async function tapElement(refId, label) {
       const res = await api('/api/v1/act', {
@@ -521,10 +699,19 @@
 
     async function refreshAll() {
       await loadDevices();
-      await observe();
       await loadApprovals();
+      if (activeTransportName === 'virtual_demo') {
+        showOCROverlay = true;
+        updateControlButtons();
+        await observe(true);
+      } else {
+        showOCROverlay = false;
+        updateControlButtons();
+        startStream();
+      }
     }
 
+    window.addEventListener('beforeunload', () => stopStream());
     refreshAll();
   </script>
 </body>
