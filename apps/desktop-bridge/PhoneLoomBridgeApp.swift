@@ -4,40 +4,247 @@ import CoreImage
 import CoreImage.CIFilterBuiltins
 import Foundation
 import SwiftUI
-import WebKit
 
-// MARK: - Design Tokens
-
-enum LoomPalette {
-    static let canvas = Color(red: 0.035, green: 0.043, blue: 0.063)        // #090B10
-    static let surface = Color(red: 0.063, green: 0.078, blue: 0.114)       // #10141D
-    static let surfaceElevated = Color(red: 0.086, green: 0.106, blue: 0.153)
-    static let hairline = Color.white.opacity(0.08)
-    static let hairlineStrong = Color.white.opacity(0.15)
-    static let ink = Color(red: 0.945, green: 0.961, blue: 0.984)
-    static let inkSoft = Color(red: 0.580, green: 0.639, blue: 0.722)
-    static let inkFaint = Color(red: 0.392, green: 0.455, blue: 0.545)
-    static let accent = Color(red: 0.231, green: 0.510, blue: 0.965)        // #3B82F6
-    static let emerald = Color(red: 0.204, green: 0.827, blue: 0.600)       // #34D399
-    static let amber = Color(red: 0.984, green: 0.749, blue: 0.141)         // #FBBF24
-    static let crimson = Color(red: 0.973, green: 0.443, blue: 0.443)       // #F87171
-}
+// MARK: - Models
 
 enum StudioTab: String, CaseIterable, Identifiable {
-    case console = "Console"
-    case connect = "Connect Vezir"
-    case activity = "Activity"
+    case live = "Live"
+    case connect = "Connect"
+    case firewall = "Firewall"
+
     var id: String { rawValue }
     var symbol: String {
         switch self {
-        case .console: return "iphone.gen3"
+        case .live: return "iphone.gen3"
         case .connect: return "qrcode"
-        case .activity: return "waveform.path.ecg"
+        case .firewall: return "shield.lefthalf.filled"
         }
     }
 }
 
-// MARK: - Server Controller
+enum AppearanceMode: String, CaseIterable {
+    case system = "System"
+    case light = "Light"
+    case dark = "Dark"
+
+    var next: AppearanceMode {
+        switch self {
+        case .system: return .light
+        case .light: return .dark
+        case .dark: return .system
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .system: return "circle.lefthalf.filled"
+        case .light: return "sun.max.fill"
+        case .dark: return "moon.fill"
+        }
+    }
+
+    var colorScheme: ColorScheme? {
+        switch self {
+        case .system: return nil
+        case .light: return .light
+        case .dark: return .dark
+        }
+    }
+}
+
+struct DiscoveredDevice: Identifiable, Equatable {
+    let id: String
+    let name: String
+    let transport: String
+    let osVersion: String
+    let connected: Bool
+
+    var iconName: String {
+        switch transport {
+        case "coredevice": return "iphone"
+        case "macos_continuity_mirror": return "macbook.and.iphone"
+        case "simctl": return "apps.iphone"
+        default: return "sparkles"
+        }
+    }
+
+    var badgeColor: Color {
+        switch transport {
+        case "coredevice": return .blue
+        case "macos_continuity_mirror": return .indigo
+        case "simctl": return .teal
+        default: return .purple
+        }
+    }
+
+    var transportLabel: String {
+        switch transport {
+        case "coredevice": return "Wi-Fi / USB"
+        case "macos_continuity_mirror": return "iPhone Mirroring"
+        case "simctl": return "Simulator"
+        default: return "Demo"
+        }
+    }
+}
+
+struct ObservedNode: Identifiable, Equatable {
+    let id: String
+    let ref: String
+    let label: String
+    let x1: Double
+    let y1: Double
+    let x2: Double
+    let y2: Double
+    let isSecure: Bool
+
+    var isHighRisk: Bool {
+        let lower = label.lowercased()
+        return ["pay", "buy", "delete", "transfer", "checkout", "erase", "remove"].contains { lower.contains($0) }
+    }
+}
+
+struct PendingApproval: Identifiable, Equatable {
+    let id: String
+    let riskLevel: String
+    let reason: String
+    let expectedFrameSeq: Int
+}
+
+struct ActivityEvent: Identifiable {
+    let id = UUID()
+    let timestamp: String
+    let icon: String
+    let tint: Color
+    let title: String
+    let detail: String?
+}
+
+struct TapRipple: Identifiable {
+    let id = UUID()
+    let nx: CGFloat
+    let ny: CGFloat
+}
+
+// MARK: - Native MJPEG Stream Client (Zero WebView Seam)
+
+final class MJPEGStreamClient: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private let lock = NSLock()
+    private var session: URLSession?
+    private var task: URLSessionDataTask?
+    private var buffer = Data()
+    private var isStopped = false
+    private let onFrame: @Sendable (NSImage) -> Void
+    private let onError: @Sendable (String) -> Void
+
+    private static let boundaryData = Data("--phoneloomframe\r\n".utf8)
+    private static let headerEndData = Data("\r\n\r\n".utf8)
+    private static let jpegSOI = Data([0xFF, 0xD8])
+    private static let jpegEOI = Data([0xFF, 0xD9])
+
+    init(
+        onFrame: @escaping @Sendable (NSImage) -> Void,
+        onError: @escaping @Sendable (String) -> Void
+    ) {
+        self.onFrame = onFrame
+        self.onError = onError
+        super.init()
+    }
+
+    func start(url: URL) {
+        stop()
+        lock.lock()
+        isStopped = false
+        buffer.removeAll(keepingCapacity: true)
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 30
+        config.timeoutIntervalForResource = 60 * 60 * 24
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        let q = OperationQueue()
+        q.maxConcurrentOperationCount = 1
+        q.qualityOfService = .userInteractive
+        let sess = URLSession(configuration: config, delegate: self, delegateQueue: q)
+        let t = sess.dataTask(with: url)
+        self.session = sess
+        self.task = t
+        lock.unlock()
+        t.resume()
+    }
+
+    func stop() {
+        lock.lock()
+        isStopped = true
+        let t = task
+        let s = session
+        task = nil
+        session = nil
+        buffer.removeAll(keepingCapacity: false)
+        lock.unlock()
+        t?.cancel()
+        s?.invalidateAndCancel()
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        lock.lock()
+        if isStopped {
+            lock.unlock()
+            return
+        }
+        buffer.append(data)
+        // Guard against unbounded growth if malformed
+        if buffer.count > 4 * 1024 * 1024 {
+            buffer.removeAll(keepingCapacity: true)
+            lock.unlock()
+            return
+        }
+
+        var extractedFrames: [Data] = []
+        while true {
+            guard let startRange = buffer.range(of: Self.jpegSOI) else { break }
+            let searchRange = startRange.upperBound..<buffer.endIndex
+            guard let endRange = buffer.range(of: Self.jpegEOI, in: searchRange) else { break }
+            let jpegData = buffer.subdata(in: startRange.lowerBound..<endRange.upperBound)
+            extractedFrames.append(jpegData)
+            buffer.removeSubrange(buffer.startIndex..<endRange.upperBound)
+        }
+        lock.unlock()
+
+        // Only decode the newest frame if multiple arrived in one chunk
+        if let latest = extractedFrames.last, let img = NSImage(data: latest) {
+            onFrame(img)
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        lock.lock()
+        let stopped = isStopped
+        lock.unlock()
+        if stopped { return }
+        if let err = error as NSError?, err.code == NSURLErrorCancelled { return }
+        onError(error?.localizedDescription ?? "Stream ended")
+    }
+}
+
+// MARK: - Native Vibrancy Background Helper
+
+struct VisualEffectSurface: NSViewRepresentable {
+    let material: NSVisualEffectView.Material
+    let blendingMode: NSVisualEffectView.BlendingMode
+
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let v = NSVisualEffectView()
+        v.material = material
+        v.blendingMode = blendingMode
+        v.state = .active
+        return v
+    }
+
+    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {
+        nsView.material = material
+        nsView.blendingMode = blendingMode
+    }
+}
+
+// MARK: - Bridge Server + Live Device Controller
 
 @MainActor
 final class BridgeServerController: ObservableObject {
@@ -47,17 +254,30 @@ final class BridgeServerController: ObservableObject {
     @Published var authToken: String = ""
     @Published var showToken: Bool = false
     @Published var lanIP: String = "127.0.0.1"
-    @Published var statusLine: String = "Standby"
     @Published var toast: String? = nil
-    @Published var consoleReloadToken = UUID()
-    @Published var deviceCount: Int = 0
-    @Published var pendingApprovals: Int = 0
+
+    // Live device & stream state
+    @Published var devices: [DiscoveredDevice] = []
+    @Published var activeTransport: String = ""
+    @Published var liveFrame: NSImage? = nil
+    @Published var isStreaming: Bool = false
+    @Published var isObserving: Bool = false
+    @Published var showOCROverlay: Bool = false
+    @Published var observedNodes: [ObservedNode] = []
+    @Published var frameSeq: Int = 0
+    @Published var redactionCount: Int = 0
+    @Published var statusCaption: String = "Ready"
+    @Published var pendingApprovals: [PendingApproval] = []
+    @Published var events: [ActivityEvent] = []
     @Published var logs: [String] = []
+    @Published var tapRipples: [TapRipple] = []
+    @Published var lastTicketReplay: [String: (action: String, ref: String, label: String)] = [:]
 
     var onStateChange: ((Bool) -> Void)?
 
     private var process: Process?
     private var pollTimer: Timer?
+    private var streamClient: MJPEGStreamClient?
 
     init() {
         lanIP = Self.detectLocalIP()
@@ -69,13 +289,17 @@ final class BridgeServerController: ObservableObject {
         } else {
             authToken = saved
         }
-        appendLog("PhoneLoom Bridge initialized on \(lanIP)")
+        appendLog("PhoneLoom Bridge ready on \(lanIP)")
     }
 
-    var consoleURL: URL {
-        URL(string: "http://127.0.0.1:\(port)/")!
+    var activeDevice: DiscoveredDevice? {
+        devices.first(where: { $0.transport == activeTransport })
+            ?? devices.first(where: { $0.connected })
+            ?? devices.first
     }
 
+    var baseURL: String { "http://127.0.0.1:\(port)" }
+    var consoleURL: URL { URL(string: "\(baseURL)/")! }
     var mcpURLString: String {
         let host = bindLAN ? lanIP : "127.0.0.1"
         return "http://\(host):\(port)/mcp"
@@ -94,61 +318,62 @@ final class BridgeServerController: ObservableObject {
         """
     }
 
+    var pairingQRPayload: String {
+        """
+        {"type":"phoneloom_mcp","name":"PhoneLoom","url":"\(mcpURLString)","token":"\(authToken)"}
+        """
+    }
+
+    // MARK: Server Lifecycle
+
     func toggle() {
         isRunning ? stop() : start()
     }
 
-    func regenerateToken() {
-        guard !isRunning else { return }
-        authToken = Self.makeToken()
-        UserDefaults.standard.set(authToken, forKey: "phoneloom.bridge.token")
-        flashToast("Rotated Bearer token")
+    func rotateToken() {
+        let next = Self.makeToken()
+        authToken = next
+        UserDefaults.standard.set(next, forKey: "phoneloom.bridge.token")
+        recordEvent(icon: "key.fill", tint: .orange, title: "Rotated Bearer token", detail: "Update token in Vezir")
+        flashToast("New token generated")
+        if isRunning {
+            stop()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+                self?.start()
+            }
+        }
     }
 
     func start() {
         guard !isRunning else { return }
-        lanIP = Self.detectLocalIP()
-        UserDefaults.standard.set(authToken, forKey: "phoneloom.bridge.token")
-
         guard let binary = resolvePhonedBinary() else {
-            statusLine = "phoned binary missing"
-            appendLog("ERROR: bundled phoned binary not found")
+            statusCaption = "phoned binary not found"
+            appendLog("ERROR: Could not locate bundled phoned binary.")
             return
         }
 
+        let host = bindLAN ? "0.0.0.0" : "127.0.0.1"
         let proc = Process()
         proc.executableURL = binary
-        let host = bindLAN ? "0.0.0.0" : "127.0.0.1"
-        var args = ["serve", "--host", host, "--port", "\(port)"]
-        let trimmed = authToken.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty {
-            args.append(contentsOf: ["--token", trimmed])
-        }
-        proc.arguments = args
+        proc.arguments = ["serve", "--host", host, "--port", "\(port)", "--token", authToken]
 
         let pipe = Pipe()
-        proc.standardError = pipe
         proc.standardOutput = pipe
+        proc.standardError = pipe
         pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
             let data = handle.availableData
             guard !data.isEmpty, let line = String(data: data, encoding: .utf8) else { return }
-            let cleaned = line.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !cleaned.isEmpty else { return }
             Task { @MainActor in
-                self?.appendLog(cleaned)
+                self?.appendLog(line.trimmingCharacters(in: .whitespacesAndNewlines))
             }
         }
 
         proc.terminationHandler = { [weak self] _ in
-            pipe.fileHandleForReading.readabilityHandler = nil
             Task { @MainActor in
+                self?.stopStream()
                 self?.isRunning = false
-                self?.process = nil
-                self?.pollTimer?.invalidate()
-                self?.pollTimer = nil
-                self?.deviceCount = 0
-                self?.pendingApprovals = 0
-                self?.statusLine = "Standby"
+                self?.pendingApprovals = []
+                self?.statusCaption = "Standby"
                 self?.onStateChange?(false)
                 self?.appendLog("Bridge stopped")
             }
@@ -158,24 +383,32 @@ final class BridgeServerController: ObservableObject {
             try proc.run()
             self.process = proc
             self.isRunning = true
-            self.statusLine = "Live · \(host):\(port)"
+            self.statusCaption = "Connecting to devices…"
             self.onStateChange?(true)
             appendLog("Started phoned on \(host):\(port)")
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.30) { [weak self] in
-                self?.consoleReloadToken = UUID()
-                self?.refreshStats()
+            recordEvent(icon: "bolt.horizontal.circle.fill", tint: .green, title: "Bridge started", detail: "\(host):\(port)")
+
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+                Task { @MainActor in
+                    await self?.refreshDevices(autoStartStream: true)
+                    await self?.refreshApprovals()
+                }
             }
             pollTimer?.invalidate()
             pollTimer = Timer.scheduledTimer(withTimeInterval: 8.0, repeats: true) { [weak self] _ in
-                Task { @MainActor in self?.refreshStats() }
+                Task { @MainActor in
+                    await self?.refreshDevices(autoStartStream: false)
+                    await self?.refreshApprovals()
+                }
             }
         } catch {
-            self.statusLine = "Failed to start"
+            self.statusCaption = "Failed to start"
             appendLog("ERROR: \(error.localizedDescription)")
         }
     }
 
     func stop() {
+        stopStream()
         pollTimer?.invalidate()
         pollTimer = nil
         if let proc = process {
@@ -183,17 +416,288 @@ final class BridgeServerController: ObservableObject {
             process = nil
         }
         isRunning = false
-        deviceCount = 0
-        pendingApprovals = 0
-        statusLine = "Standby"
+        liveFrame = nil
+        observedNodes = []
+        pendingApprovals = []
+        statusCaption = "Standby"
         onStateChange?(false)
+        recordEvent(icon: "power.circle.fill", tint: .secondary, title: "Bridge stopped", detail: nil)
     }
 
-    func reloadConsole() {
-        consoleReloadToken = UUID()
-        refreshStats()
-        flashToast("Console refreshed")
+    // MARK: Native MJPEG Stream
+
+    func startStream() {
+        guard isRunning else { return }
+        if activeTransport == "virtual_demo" {
+            stopStream()
+            showOCROverlay = true
+            Task { await observe(revealBoxes: true) }
+            return
+        }
+        stopStream()
+        guard let url = URL(string: "\(baseURL)/api/v1/stream.mjpeg?t=\(Int(Date().timeIntervalSince1970 * 1000))") else {
+            return
+        }
+        isStreaming = true
+        let name = activeDevice?.name ?? activeTransport
+        statusCaption = "Streaming \(name) · Click screen to tap"
+
+        let client = MJPEGStreamClient(
+            onFrame: { [weak self] img in
+                Task { @MainActor [weak self] in
+                    guard let self, self.isStreaming else { return }
+                    self.liveFrame = img
+                    self.frameSeq += 1
+                }
+            },
+            onError: { [weak self] reason in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    self.isStreaming = false
+                    self.statusCaption = "Stream paused (\(reason))"
+                }
+            }
+        )
+        self.streamClient = client
+        client.start(url: url)
     }
+
+    func stopStream() {
+        streamClient?.stop()
+        streamClient = nil
+        isStreaming = false
+    }
+
+    func toggleStream() {
+        if isStreaming {
+            stopStream()
+            statusCaption = "Live stream paused"
+        } else {
+            startStream()
+        }
+    }
+
+    // MARK: REST API Actions
+
+    func refreshDevices(autoStartStream: Bool) async {
+        guard isRunning, let url = URL(string: "\(baseURL)/api/v1/devices") else { return }
+        guard let (data, _) = try? await URLSession.shared.data(from: url),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let list = obj["devices"] as? [[String: Any]] else { return }
+
+        let active = obj["active_transport"] as? String ?? ""
+        let parsed: [DiscoveredDevice] = list.compactMap { d in
+            guard let id = d["device_id"] as? String,
+                  let name = d["name"] as? String,
+                  let transport = d["transport"] as? String else { return nil }
+            let os = d["os_version"] as? String ?? "iOS"
+            let connected = d["connected"] as? Bool ?? false
+            return DiscoveredDevice(id: id, name: name, transport: transport, osVersion: os, connected: connected)
+        }
+        self.devices = parsed
+        self.activeTransport = active
+
+        if autoStartStream {
+            if active == "virtual_demo" {
+                self.showOCROverlay = true
+                await self.observe(revealBoxes: true)
+            } else {
+                self.showOCROverlay = false
+                self.startStream()
+            }
+        }
+    }
+
+    func selectTransport(_ transport: String) async {
+        stopStream()
+        liveFrame = nil
+        observedNodes = []
+        guard let resp = await postJSON("/api/v1/transport/select", body: ["transport": transport]) else { return }
+        let selected = resp["active_transport"] as? String ?? transport
+        recordEvent(icon: "arrow.triangle.2.circlepath", tint: .blue, title: "Switched device", detail: selected)
+        await refreshDevices(autoStartStream: true)
+    }
+
+    func observe(revealBoxes: Bool = true) async {
+        guard isRunning, !isObserving else { return }
+        isObserving = true
+        let t0 = Date()
+        defer { isObserving = false }
+
+        guard let resp = await postJSON("/api/v1/observe", body: [:]) else {
+            statusCaption = "Observe request failed"
+            return
+        }
+        if let err = resp["error"] as? String {
+            statusCaption = err
+            recordEvent(icon: "exclamationmark.triangle.fill", tint: .orange, title: "Observe error", detail: err)
+            return
+        }
+        let elapsed = String(format: "%.1fs", Date().timeIntervalSince(t0))
+        if let seq = resp["frame_seq"] as? Int { self.frameSeq = seq }
+        let redactions = (resp["redactions"] as? [Any])?.count ?? 0
+        self.redactionCount = redactions
+
+        let rawEls = resp["elements"] as? [[String: Any]] ?? []
+        let parsed: [ObservedNode] = rawEls.compactMap { e in
+            guard let ref = e["ref"] as? String,
+                  let label = e["label"] as? String,
+                  let box = e["box"] as? [Any], box.count == 4 else { return nil }
+            func num(_ v: Any) -> Double {
+                if let d = v as? Double { return d }
+                if let i = v as? Int { return Double(i) }
+                return 0
+            }
+            return ObservedNode(
+                id: "\(ref)-\(label)",
+                ref: ref,
+                label: label,
+                x1: num(box[0]),
+                y1: num(box[1]),
+                x2: num(box[2]),
+                y2: num(box[3]),
+                isSecure: (e["is_secure"] as? Bool) ?? false
+            )
+        }
+        self.observedNodes = parsed
+        if revealBoxes || activeTransport == "virtual_demo" {
+            self.showOCROverlay = true
+        }
+        if !isStreaming,
+           let b64 = resp["screenshot_b64"] as? String,
+           let imgData = Data(base64Encoded: b64),
+           let img = NSImage(data: imgData) {
+            self.liveFrame = img
+        }
+        statusCaption = "Inspected in \(elapsed) · \(parsed.count) elements · \(redactions) redacted"
+        recordEvent(icon: "viewfinder", tint: .blue, title: "Inspected screen", detail: "\(parsed.count) elements (\(elapsed))")
+    }
+
+    func tapNormalized(x: Int, y: Int) async {
+        let ripple = TapRipple(nx: CGFloat(x) / 1000.0, ny: CGFloat(y) / 1000.0)
+        tapRipples.append(ripple)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
+            self?.tapRipples.removeAll { $0.id == ripple.id }
+        }
+        guard let resp = await postJSON("/api/v1/act", body: ["action": "tap", "x": x, "y": y]) else { return }
+        handleActResponse(resp, actionLabel: "Tap (\(x), \(y))", replayMeta: nil)
+    }
+
+    func tapElement(_ node: ObservedNode) async {
+        guard let resp = await postJSON("/api/v1/act", body: ["action": "tap", "ref": node.ref]) else { return }
+        handleActResponse(resp, actionLabel: "Tap \"\(node.label)\"", replayMeta: ("tap", node.ref, node.label))
+        if (resp["executed"] as? Bool) == true && activeTransport == "virtual_demo" {
+            await observe(revealBoxes: true)
+        }
+    }
+
+    func openURL(_ urlString: String) async {
+        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        guard let resp = await postJSON("/api/v1/act", body: ["action": "open_url", "url": trimmed]) else { return }
+        handleActResponse(resp, actionLabel: "Open \(trimmed)", replayMeta: nil)
+    }
+
+    func launchApp(_ appName: String) async {
+        guard let resp = await postJSON("/api/v1/act", body: ["action": "launch_app", "app": appName]) else { return }
+        handleActResponse(resp, actionLabel: "Launch \(appName)", replayMeta: nil)
+    }
+
+    func pressButton(_ button: String) async {
+        guard let resp = await postJSON("/api/v1/act", body: ["action": "press_button", "button": button]) else { return }
+        handleActResponse(resp, actionLabel: "Press \(button.capitalized)", replayMeta: nil)
+    }
+
+    func swipe(up: Bool) async {
+        let body: [String: Any] = up
+            ? ["action": "swipe", "from_x": 500, "from_y": 750, "to_x": 500, "to_y": 250, "duration_ms": 240]
+            : ["action": "swipe", "from_x": 500, "from_y": 280, "to_x": 500, "to_y": 760, "duration_ms": 240]
+        guard let resp = await postJSON("/api/v1/act", body: body) else { return }
+        handleActResponse(resp, actionLabel: up ? "Scroll Down" : "Scroll Up", replayMeta: nil)
+    }
+
+    func refreshApprovals() async {
+        guard isRunning, let url = URL(string: "\(baseURL)/api/v1/approvals") else { return }
+        guard let (data, _) = try? await URLSession.shared.data(from: url),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let list = obj["pending"] as? [[String: Any]] else { return }
+
+        self.pendingApprovals = list.compactMap { t in
+            guard let id = t["ticket_id"] as? String else { return nil }
+            let risk = t["risk_level"] as? String ?? "HIGH_RISK"
+            let reason = t["reason"] as? String ?? "Requires approval"
+            let frame = t["expected_frame_seq"] as? Int ?? 0
+            return PendingApproval(id: id, riskLevel: risk, reason: reason, expectedFrameSeq: frame)
+        }
+    }
+
+    func decideApproval(ticketID: String, approve: Bool) async {
+        _ = await postJSON("/api/v1/approvals/decide", body: ["ticket_id": ticketID, "approve": approve])
+        recordEvent(
+            icon: approve ? "checkmark.shield.fill" : "xmark.shield.fill",
+            tint: approve ? .green : .red,
+            title: approve ? "Approved action" : "Rejected action",
+            detail: ticketID
+        )
+        if approve, let meta = lastTicketReplay[ticketID] {
+            let replay = await postJSON(
+                "/api/v1/act",
+                body: ["action": meta.action, "ref": meta.ref, "approval_ticket_id": ticketID]
+            )
+            if let r = replay, (r["executed"] as? Bool) == true {
+                flashToast("Approved & executed")
+                if activeTransport == "virtual_demo" {
+                    await observe(revealBoxes: true)
+                }
+            }
+        } else {
+            flashToast(approve ? "Ticket approved" : "Action blocked")
+        }
+        await refreshApprovals()
+    }
+
+    private func handleActResponse(
+        _ resp: [String: Any],
+        actionLabel: String,
+        replayMeta: (String, String, String)?
+    ) {
+        let executed = (resp["executed"] as? Bool) ?? false
+        let verdict = resp["verdict"] as? [String: Any]
+        let risk = verdict?["risk_level"] as? String ?? ""
+        if let tid = verdict?["ticket_id"] as? String, let meta = replayMeta {
+            lastTicketReplay[tid] = meta
+        }
+
+        if executed {
+            let msg = (resp["outcome"] as? [String: Any])?["message"] as? String ?? "Done"
+            statusCaption = msg
+            recordEvent(icon: "checkmark.circle.fill", tint: .green, title: actionLabel, detail: msg)
+        } else if let err = resp["error"] as? String {
+            statusCaption = err
+            recordEvent(icon: "exclamationmark.circle.fill", tint: .orange, title: actionLabel, detail: err)
+        } else {
+            let reason = verdict?["reason"] as? String ?? "Paused by Policy Firewall"
+            statusCaption = "Firewall paused · \(risk)"
+            recordEvent(icon: "hand.raised.fill", tint: .orange, title: "Paused: \(actionLabel)", detail: reason)
+            flashToast("Approval required in Firewall")
+            Task { await refreshApprovals() }
+        }
+    }
+
+    private func postJSON(_ path: String, body: [String: Any]) async -> [String: Any]? {
+        guard isRunning, let url = URL(string: "\(baseURL)\(path)") else { return nil }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        guard let (data, _) = try? await URLSession.shared.data(for: req),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
+        return obj
+    }
+
+    // MARK: Utilities
 
     func openInBrowser() {
         if !isRunning { start() }
@@ -209,46 +713,39 @@ final class BridgeServerController: ObservableObject {
         flashToast("\(label) copied")
     }
 
+    private func recordEvent(icon: String, tint: Color, title: String, detail: String?) {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss"
+        events.insert(
+            ActivityEvent(timestamp: f.string(from: Date()), icon: icon, tint: tint, title: title, detail: detail),
+            at: 0
+        )
+        if events.count > 40 {
+            events = Array(events.prefix(40))
+        }
+    }
+
     private func appendLog(_ text: String) {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "HH:mm:ss"
-        let prefix = formatter.string(from: Date())
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss"
+        let prefix = f.string(from: Date())
         for line in text.split(separator: "\n") {
             logs.insert("[\(prefix)] \(line)", at: 0)
         }
-        if logs.count > 120 {
-            logs = Array(logs.prefix(120))
+        if logs.count > 160 {
+            logs = Array(logs.prefix(160))
         }
     }
 
     private func flashToast(_ message: String) {
-        withAnimation(.spring(response: 0.25, dampingFraction: 1.0)) {
+        withAnimation(.spring(response: 0.28, dampingFraction: 1.0)) {
             toast = message
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.1) { [weak self] in
             if self?.toast == message {
-                withAnimation(.spring(response: 0.25, dampingFraction: 1.0)) {
+                withAnimation(.spring(response: 0.28, dampingFraction: 1.0)) {
                     self?.toast = nil
                 }
-            }
-        }
-    }
-
-    private func refreshStats() {
-        guard isRunning else { return }
-        let base = "http://127.0.0.1:\(port)"
-        Task {
-            if let url = URL(string: "\(base)/api/v1/devices"),
-               let (data, _) = try? await URLSession.shared.data(from: url),
-               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               let devices = obj["devices"] as? [[String: Any]] {
-                self.deviceCount = devices.count
-            }
-            if let url = URL(string: "\(base)/api/v1/approvals"),
-               let (data, _) = try? await URLSession.shared.data(from: url),
-               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               let pending = obj["pending"] as? [[String: Any]] {
-                self.pendingApprovals = pending.count
             }
         }
     }
@@ -303,35 +800,7 @@ final class BridgeServerController: ObservableObject {
     }
 }
 
-// MARK: - Embedded WebView & QR Helper
-
-struct EmbeddedConsoleWebView: NSViewRepresentable {
-    let url: URL
-    let reloadToken: UUID
-
-    func makeCoordinator() -> Coordinator { Coordinator() }
-
-    func makeNSView(context: Context) -> WKWebView {
-        let config = WKWebViewConfiguration()
-        config.websiteDataStore = .nonPersistent()
-        let webView = WKWebView(frame: .zero, configuration: config)
-        webView.setValue(false, forKey: "drawsBackground")
-        context.coordinator.lastToken = reloadToken
-        webView.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData))
-        return webView
-    }
-
-    func updateNSView(_ webView: WKWebView, context: Context) {
-        if context.coordinator.lastToken != reloadToken {
-            context.coordinator.lastToken = reloadToken
-            webView.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData))
-        }
-    }
-
-    final class Coordinator {
-        var lastToken: UUID?
-    }
-}
+// MARK: - QR Generator & Tactile Button Style
 
 func generateQRCode(from text: String) -> NSImage? {
     let context = CIContext()
@@ -339,109 +808,154 @@ func generateQRCode(from text: String) -> NSImage? {
     filter.message = Data(text.utf8)
     filter.correctionLevel = "M"
     guard let output = filter.outputImage else { return nil }
-    let scaled = output.transformed(by: CGAffineTransform(scaleX: 7, y: 7))
+    let scaled = output.transformed(by: CGAffineTransform(scaleX: 8, y: 8))
     guard let cgImage = context.createCGImage(scaled, from: scaled.extent) else { return nil }
-    return NSImage(cgImage: cgImage, size: NSSize(width: 148, height: 148))
+    return NSImage(cgImage: cgImage, size: NSSize(width: 156, height: 156))
 }
-
-// MARK: - Tactile Button Style (Pointer-Down Response)
 
 struct TactileScaleButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(configuration.isPressed ? 0.965 : 1.0)
-            .opacity(configuration.isPressed ? 0.92 : 1.0)
+            .scaleEffect(configuration.isPressed ? 0.96 : 1.0)
+            .opacity(configuration.isPressed ? 0.88 : 1.0)
             .animation(.spring(response: 0.18, dampingFraction: 1.0), value: configuration.isPressed)
     }
 }
 
-// MARK: - Main Studio View
+// MARK: - Reusable iOS-Native Card & Icon Badge
+
+struct IOSCard<Content: View>: View {
+    @Environment(\.colorScheme) private var scheme
+    let padding: CGFloat
+    @ViewBuilder let content: () -> Content
+
+    init(padding: CGFloat = 14, @ViewBuilder content: @escaping () -> Content) {
+        self.padding = padding
+        self.content = content
+    }
+
+    var body: some View {
+        content()
+            .padding(padding)
+            .background(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(scheme == .dark ? Color.white.opacity(0.065) : Color.white.opacity(0.86))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(
+                        scheme == .dark ? Color.white.opacity(0.09) : Color.black.opacity(0.06),
+                        lineWidth: 0.75
+                    )
+            )
+            .shadow(
+                color: scheme == .dark ? .black.opacity(0.24) : .black.opacity(0.05),
+                radius: 12,
+                y: 4
+            )
+    }
+}
+
+struct IOSSquircleIcon: View {
+    let symbol: String
+    let color: Color
+    var size: CGFloat = 28
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
+                .fill(color.gradient)
+                .frame(width: size, height: size)
+            Image(systemName: symbol)
+                .font(.system(size: size * 0.48, weight: .semibold))
+                .foregroundStyle(.white)
+        }
+    }
+}
+
+// MARK: - Main Apple-Native Studio View
 
 struct PhoneLoomStudioView: View {
     @ObservedObject var controller: BridgeServerController
-    @State private var selectedTab: StudioTab = .console
-    @Namespace private var tabNamespace
+    @State private var selectedTab: StudioTab = .live
+    @State private var appearance: AppearanceMode = .system
+    @State private var showURLSheet: Bool = false
+    @State private var urlInput: String = "mesut.uk"
+    @State private var showMCPConfig: Bool = false
+    @Namespace private var tabNS
+    @Environment(\.colorScheme) private var systemScheme
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            VStack(spacing: 0) {
-                unifiedToolbar
-                Rectangle().fill(LoomPalette.hairline).frame(height: 1)
-                contentArea
-            }
-            .background(LoomPalette.canvas)
+            // Native translucent backdrop
+            VisualEffectSurface(material: .underWindowBackground, blendingMode: .behindWindow)
+                .ignoresSafeArea()
 
+            VStack(spacing: 0) {
+                unifiedHeader
+                Divider().opacity(0.4)
+                mainBody
+            }
+
+            // Floating Apple Pill Toast
             if let toast = controller.toast {
                 HStack(spacing: 8) {
                     Image(systemName: "checkmark.circle.fill")
-                        .foregroundStyle(LoomPalette.emerald)
+                        .foregroundStyle(.green)
                     Text(toast)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(LoomPalette.ink)
+                        .font(.system(size: 12.5, weight: .medium))
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .background(LoomPalette.surfaceElevated, in: Capsule())
-                .overlay(Capsule().strokeBorder(LoomPalette.hairlineStrong, lineWidth: 1))
-                .shadow(color: .black.opacity(0.45), radius: 18, y: 8)
-                .padding(.bottom, 18)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 9)
+                .background(.regularMaterial, in: Capsule())
+                .overlay(Capsule().strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.75))
+                .shadow(color: .black.opacity(0.22), radius: 18, y: 8)
+                .padding(.bottom, 20)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
-        .preferredColorScheme(.dark)
-        .frame(minWidth: 1080, minHeight: 720)
+        .preferredColorScheme(appearance.colorScheme)
+        .frame(minWidth: 1020, minHeight: 700)
+        .sheet(isPresented: $showURLSheet) {
+            openURLSheet
+        }
     }
 
-    // MARK: Unified Seamless Toolbar (Sits Flush Under Traffic Lights)
+    // MARK: Unified Seamless Header
 
-    private var unifiedToolbar: some View {
-        HStack(spacing: 16) {
-            // Traffic-light breathing room
+    private var unifiedHeader: some View {
+        HStack(spacing: 14) {
+            // Space for macOS traffic lights
             Color.clear.frame(width: 68, height: 1)
 
-            // Brand + Live Status
-            HStack(spacing: 10) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(
-                            LinearGradient(
-                                colors: controller.isRunning
-                                    ? [LoomPalette.accent, LoomPalette.emerald]
-                                    : [Color.white.opacity(0.14), Color.white.opacity(0.06)],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                        )
-                        .frame(width: 26, height: 26)
-                    Image(systemName: "sparkles")
-                        .font(.system(size: 12, weight: .bold))
-                        .foregroundStyle(.white)
-                }
+            // App Identity & Status Pill
+            HStack(spacing: 9) {
+                IOSSquircleIcon(
+                    symbol: "iphone.radiowaves.left.and.right",
+                    color: controller.isRunning ? .blue : .gray,
+                    size: 26
+                )
 
                 Text("PhoneLoom")
-                    .font(.system(size: 13.5, weight: .semibold, design: .rounded))
-                    .foregroundStyle(LoomPalette.ink)
+                    .font(.system(size: 14, weight: .semibold, design: .rounded))
 
                 HStack(spacing: 5) {
                     Circle()
-                        .fill(controller.isRunning ? LoomPalette.emerald : LoomPalette.inkFaint)
+                        .fill(controller.isRunning ? Color.green : Color.secondary.opacity(0.5))
                         .frame(width: 6.5, height: 6.5)
-                        .shadow(color: controller.isRunning ? LoomPalette.emerald.opacity(0.8) : .clear, radius: 4)
-                    Text(controller.isRunning ? "LIVE · :\(controller.port)" : "STANDBY")
-                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(controller.isRunning ? LoomPalette.emerald : LoomPalette.inkSoft)
+                    Text(controller.isRunning ? "Live · :\(controller.port)" : "Standby")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(controller.isRunning ? .primary : .secondary)
                 }
                 .padding(.horizontal, 9)
                 .padding(.vertical, 4)
-                .background(
-                    (controller.isRunning ? LoomPalette.emerald : Color.white).opacity(0.08),
-                    in: Capsule()
-                )
+                .background(.thinMaterial, in: Capsule())
+                .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75))
             }
 
             Spacer()
 
-            // Center Segmented Switcher
+            // iOS-Style Floating Segmented Control
             HStack(spacing: 2) {
                 ForEach(StudioTab.allCases) { tab in
                     Button {
@@ -451,27 +965,27 @@ struct PhoneLoomStudioView: View {
                     } label: {
                         HStack(spacing: 6) {
                             Image(systemName: tab.symbol)
-                                .font(.system(size: 11, weight: .medium))
+                                .font(.system(size: 11.5, weight: .medium))
                             Text(tab.rawValue)
-                                .font(.system(size: 12, weight: .medium))
-                            if tab == .activity && controller.pendingApprovals > 0 {
-                                Text("\(controller.pendingApprovals)")
-                                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                                    .padding(.horizontal, 5)
+                                .font(.system(size: 12.5, weight: .medium))
+                            if tab == .firewall && !controller.pendingApprovals.isEmpty {
+                                Text("\(controller.pendingApprovals.count)")
+                                    .font(.system(size: 10, weight: .bold))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 5.5)
                                     .padding(.vertical, 1)
-                                    .background(LoomPalette.amber, in: Capsule())
-                                    .foregroundStyle(.black)
+                                    .background(Color.orange, in: Capsule())
                             }
                         }
-                        .foregroundStyle(selectedTab == tab ? LoomPalette.ink : LoomPalette.inkSoft)
-                        .padding(.horizontal, 12)
+                        .foregroundStyle(selectedTab == tab ? .primary : .secondary)
+                        .padding(.horizontal, 14)
                         .padding(.vertical, 6)
                         .background {
                             if selectedTab == tab {
                                 Capsule()
-                                    .fill(Color.white.opacity(0.12))
-                                    .overlay(Capsule().strokeBorder(LoomPalette.hairlineStrong, lineWidth: 1))
-                                    .matchedGeometryEffect(id: "tabPill", in: tabNamespace)
+                                    .fill(.background)
+                                    .shadow(color: .black.opacity(0.10), radius: 4, y: 1)
+                                    .matchedGeometryEffect(id: "studioTabPill", in: tabNS)
                             }
                         }
                     }
@@ -479,46 +993,53 @@ struct PhoneLoomStudioView: View {
                 }
             }
             .padding(3)
-            .background(LoomPalette.surface, in: Capsule())
-            .overlay(Capsule().strokeBorder(LoomPalette.hairline, lineWidth: 1))
+            .background(Color.primary.opacity(0.06), in: Capsule())
 
             Spacer()
 
-            // Quick Tools + Tactile Hardware Power Toggle
+            // Right Controls: Appearance, Safari, Hardware iOS Toggle
             HStack(spacing: 8) {
-                if controller.isRunning {
-                    toolbarIcon("arrow.clockwise", help: "Reload Console") { controller.reloadConsole() }
-                    toolbarIcon("safari", help: "Open in Browser") { controller.openInBrowser() }
+                headerCircleButton(appearance.symbol, help: "Appearance: \(appearance.rawValue)") {
+                    withAnimation(.spring(response: 0.25, dampingFraction: 1.0)) {
+                        appearance = appearance.next
+                    }
                 }
 
+                if controller.isRunning {
+                    headerCircleButton("safari", help: "Open Web Console in Safari") {
+                        controller.openInBrowser()
+                    }
+                }
+
+                // Authentic iOS Switch Pill
                 Button {
-                    withAnimation(.spring(response: 0.28, dampingFraction: 1.0)) {
+                    withAnimation(.spring(response: 0.30, dampingFraction: 1.0)) {
                         controller.toggle()
                     }
                 } label: {
-                    HStack(spacing: 8) {
+                    HStack(spacing: 7) {
                         ZStack(alignment: controller.isRunning ? .trailing : .leading) {
                             Capsule()
-                                .fill(controller.isRunning ? LoomPalette.emerald : Color.white.opacity(0.18))
-                                .frame(width: 34, height: 19)
+                                .fill(controller.isRunning ? Color.green : Color.primary.opacity(0.18))
+                                .frame(width: 36, height: 21)
                             Circle()
                                 .fill(.white)
-                                .frame(width: 15, height: 15)
+                                .frame(width: 17, height: 17)
                                 .padding(2)
-                                .shadow(color: .black.opacity(0.35), radius: 2, y: 1)
+                                .shadow(color: .black.opacity(0.22), radius: 2, y: 1)
                         }
                         Text(controller.isRunning ? "ON" : "OFF")
-                            .font(.system(size: 11, weight: .bold, design: .monospaced))
-                            .foregroundStyle(controller.isRunning ? LoomPalette.emerald : LoomPalette.inkSoft)
-                            .frame(width: 24, alignment: .leading)
+                            .font(.system(size: 11, weight: .semibold, design: .rounded))
+                            .foregroundStyle(controller.isRunning ? Color.green : .secondary)
+                            .frame(width: 22, alignment: .leading)
                     }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(LoomPalette.surface, in: Capsule())
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5)
+                    .background(.thinMaterial, in: Capsule())
                     .overlay(
                         Capsule().strokeBorder(
-                            controller.isRunning ? LoomPalette.emerald.opacity(0.45) : LoomPalette.hairlineStrong,
-                            lineWidth: 1
+                            controller.isRunning ? Color.green.opacity(0.35) : Color.primary.opacity(0.10),
+                            lineWidth: 0.75
                         )
                     )
                 }
@@ -526,336 +1047,1064 @@ struct PhoneLoomStudioView: View {
             }
         }
         .padding(.horizontal, 16)
-        .frame(height: 52)
-        .background(Color(red: 0.047, green: 0.059, blue: 0.086))
+        .frame(height: 54)
+        .background(.ultraThinMaterial)
     }
 
-    private func toolbarIcon(_ symbol: String, help: String, action: @escaping () -> Void) -> some View {
+    private func headerCircleButton(_ symbol: String, help: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(LoomPalette.inkSoft)
-                .frame(width: 28, height: 28)
-                .background(LoomPalette.surface, in: Circle())
-                .overlay(Circle().strokeBorder(LoomPalette.hairline, lineWidth: 1))
+                .foregroundStyle(.secondary)
+                .frame(width: 30, height: 30)
+                .background(.thinMaterial, in: Circle())
+                .overlay(Circle().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75))
         }
         .buttonStyle(TactileScaleButtonStyle())
         .help(help)
     }
 
-    // MARK: Content Switcher
+    // MARK: Main Content Switcher
 
     @ViewBuilder
-    private var contentArea: some View {
+    private var mainBody: some View {
         switch selectedTab {
-        case .console:
-            consoleView
+        case .live:
+            liveTab
         case .connect:
-            connectView
-        case .activity:
-            activityView
+            connectTab
+        case .firewall:
+            firewallTab
         }
     }
 
-    // MARK: Tab 1 — Embedded Live Console / Atmospheric Standby
+    // MARK: Tab 1 — Seamless Native Live iPhone Studio
 
-    private var consoleView: some View {
+    @ViewBuilder
+    private var liveTab: some View {
+        if !controller.isRunning {
+            standbyHero
+        } else {
+            HStack(spacing: 0) {
+                leftSidebar
+                    .frame(width: 248)
+                Divider().opacity(0.35)
+                centerPhoneStage
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                Divider().opacity(0.35)
+                rightInspector
+                    .frame(width: 276)
+            }
+        }
+    }
+
+    // MARK: Standby Hero (Clean Luminous Apple Style)
+
+    private var standbyHero: some View {
         ZStack {
-            if controller.isRunning {
-                EmbeddedConsoleWebView(
-                    url: controller.consoleURL,
-                    reloadToken: controller.consoleReloadToken
-                )
-            } else {
-                ZStack {
-                    RadialGradient(
-                        colors: [LoomPalette.accent.opacity(0.14), LoomPalette.emerald.opacity(0.04), .clear],
-                        center: .center,
-                        startRadius: 20,
-                        endRadius: 340
-                    )
+            RadialGradient(
+                colors: [Color.blue.opacity(0.14), Color.green.opacity(0.05), .clear],
+                center: .center,
+                startRadius: 20,
+                endRadius: 340
+            )
+            .ignoresSafeArea()
 
-                    VStack(spacing: 28) {
-                        // Sculpted Power Ring Button
-                        Button {
-                            withAnimation(.spring(response: 0.32, dampingFraction: 1.0)) {
-                                controller.start()
-                            }
-                        } label: {
-                            ZStack {
-                                Circle()
-                                    .fill(LoomPalette.surface)
-                                    .frame(width: 118, height: 118)
-                                    .overlay(
-                                        Circle().strokeBorder(
-                                            LinearGradient(
-                                                colors: [LoomPalette.accent.opacity(0.8), LoomPalette.emerald.opacity(0.7)],
-                                                startPoint: .topLeading,
-                                                endPoint: .bottomTrailing
-                                            ),
-                                            lineWidth: 2
-                                        )
-                                    )
-                                    .shadow(color: LoomPalette.accent.opacity(0.28), radius: 34)
-                                Image(systemName: "power")
-                                    .font(.system(size: 40, weight: .light))
-                                    .foregroundStyle(.white)
-                            }
-                        }
-                        .buttonStyle(TactileScaleButtonStyle())
-
-                        VStack(spacing: 8) {
-                            Text("Start PhoneLoom Bridge")
-                                .font(.system(size: 26, weight: .semibold, design: .rounded))
-                                .foregroundStyle(LoomPalette.ink)
-                            Text("Press the power ring to boot the local Streamable HTTP MCP bridge,\n0..1000 viewport console, and out-of-band Policy Firewall.")
-                                .font(.system(size: 13.5))
-                                .foregroundStyle(LoomPalette.inkSoft)
-                                .multilineTextAlignment(.center)
-                                .lineSpacing(3)
-                        }
-
-                        HStack(spacing: 10) {
-                            standbyChip("Vezir MCP 2025-06-18", icon: "bolt.horizontal.fill", color: LoomPalette.accent)
-                            standbyChip("On-Device PII Redaction", icon: "eye.slash.fill", color: LoomPalette.emerald)
-                            standbyChip("4-Tier Approval Firewall", icon: "shield.lefthalf.filled", color: LoomPalette.amber)
-                        }
+            VStack(spacing: 28) {
+                Button {
+                    withAnimation(.spring(response: 0.34, dampingFraction: 1.0)) {
+                        controller.start()
                     }
-                    .padding(40)
+                } label: {
+                    ZStack {
+                        Circle()
+                            .fill(.ultraThinMaterial)
+                            .frame(width: 122, height: 122)
+                            .overlay(
+                                Circle().strokeBorder(
+                                    LinearGradient(
+                                        colors: [Color.blue.opacity(0.75), Color.green.opacity(0.65)],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    ),
+                                    lineWidth: 2
+                                )
+                            )
+                            .shadow(color: Color.blue.opacity(0.24), radius: 32, y: 10)
+
+                        Image(systemName: "power")
+                            .font(.system(size: 42, weight: .light))
+                            .foregroundStyle(.primary)
+                    }
+                }
+                .buttonStyle(TactileScaleButtonStyle())
+
+                VStack(spacing: 8) {
+                    Text("PhoneLoom Bridge")
+                        .font(.system(size: 28, weight: .semibold, design: .rounded))
+                    Text("Tap to start live iPhone mirroring, local Vezir MCP pairing,\nand the 4-tier Policy Firewall.")
+                        .font(.system(size: 13.5))
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .lineSpacing(3)
+                }
+
+                HStack(spacing: 10) {
+                    featurePill("Vezir MCP", symbol: "bolt.horizontal.fill", color: .blue)
+                    featurePill("On-Device Redaction", symbol: "eye.slash.fill", color: .green)
+                    featurePill("Policy Firewall", symbol: "shield.lefthalf.filled", color: .orange)
                 }
             }
+            .padding(40)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private func standbyChip(_ title: String, icon: String, color: Color) -> some View {
-        HStack(spacing: 7) {
-            Image(systemName: icon)
-                .font(.system(size: 11))
+    private func featurePill(_ title: String, symbol: String, color: Color) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: symbol)
+                .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(color)
             Text(title)
-                .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(LoomPalette.ink.opacity(0.85))
+                .font(.system(size: 12, weight: .medium))
         }
         .padding(.horizontal, 13)
         .padding(.vertical, 7)
-        .background(LoomPalette.surface, in: Capsule())
-        .overlay(Capsule().strokeBorder(LoomPalette.hairline, lineWidth: 1))
+        .background(.ultraThinMaterial, in: Capsule())
+        .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75))
     }
 
-    // MARK: Tab 2 — Connect Vezir & Coding Agents
+    // MARK: Left Translucent Sidebar (Devices + Quick Actions)
 
-    private var connectView: some View {
+    private var leftSidebar: some View {
         ScrollView {
-            HStack(alignment: .top, spacing: 20) {
-                // Card 1: Vezir iOS Setup
-                VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 18) {
+                // Devices section
+                VStack(alignment: .leading, spacing: 8) {
                     HStack {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("VEZIR ON IPHONE")
-                                .font(.system(size: 10, weight: .bold, design: .monospaced))
-                                .foregroundStyle(LoomPalette.accent)
-                            Text("Pair via Local Network MCP")
-                                .font(.system(size: 18, weight: .semibold, design: .rounded))
-                                .foregroundStyle(LoomPalette.ink)
-                        }
+                        Text("DEVICES")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .tracking(0.6)
                         Spacer()
-                        if let qr = generateQRCode(from: controller.mcpURLString) {
-                            Image(nsImage: qr)
-                                .interpolation(.none)
-                                .resizable()
-                                .frame(width: 78, height: 78)
-                                .padding(6)
-                                .background(.white, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        Button {
+                            Task { await controller.refreshDevices(autoStartStream: false) }
+                        } label: {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(.secondary)
                         }
+                        .buttonStyle(.plain)
+                        .help("Refresh devices")
                     }
+                    .padding(.horizontal, 6)
 
-                    copyField(title: "MCP ENDPOINT URL", value: controller.mcpURLString, label: "MCP URL")
-
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            Text("BEARER TOKEN")
-                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                                .foregroundStyle(LoomPalette.inkFaint)
-                            Spacer()
-                            Button(controller.showToken ? "Hide" : "Reveal") { controller.showToken.toggle() }
-                                .buttonStyle(.plain)
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(LoomPalette.inkSoft)
-                            Button("Rotate") { controller.regenerateToken() }
-                                .buttonStyle(.plain)
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(controller.isRunning ? LoomPalette.inkFaint : LoomPalette.amber)
-                                .disabled(controller.isRunning)
-                            Button("Copy") { controller.copy(controller.authToken, label: "Token") }
-                                .buttonStyle(.plain)
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(LoomPalette.accent)
-                        }
-                        Group {
-                            if controller.showToken {
-                                TextField("Bearer token", text: $controller.authToken)
+                    IOSCard(padding: 6) {
+                        VStack(spacing: 2) {
+                            if controller.devices.isEmpty {
+                                HStack(spacing: 10) {
+                                    ProgressView().controlSize(.small)
+                                    Text("Scanning devices…")
+                                        .font(.system(size: 12.5))
+                                        .foregroundStyle(.secondary)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(10)
                             } else {
-                                SecureField("Bearer token", text: $controller.authToken)
+                                ForEach(controller.devices.prefix(6)) { dev in
+                                    deviceRow(dev)
+                                }
                             }
                         }
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 12.5, design: .monospaced))
-                        .padding(10)
-                        .background(LoomPalette.canvas, in: RoundedRectangle(cornerRadius: 9))
-                        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(LoomPalette.hairline, lineWidth: 1))
-                        .disabled(controller.isRunning)
-                    }
-
-                    Toggle("Listen on Wi-Fi LAN (0.0.0.0) so your iPhone can connect", isOn: $controller.bindLAN)
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(LoomPalette.ink)
-                        .disabled(controller.isRunning)
-
-                    Divider().overlay(LoomPalette.hairline)
-
-                    VStack(alignment: .leading, spacing: 6) {
-                        stepRow("1", "Turn PhoneLoom Bridge ON using the top-right switch.")
-                        stepRow("2", "Open Vezir on iPhone › Settings › Connections › PhoneLoom.")
-                        stepRow("3", "Paste the MCP URL & Bearer Token. Mutating actions ask before running.")
                     }
                 }
-                .padding(22)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(LoomPalette.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(LoomPalette.hairline, lineWidth: 1))
 
-                // Card 2: Claude Code / Codex / Cursor MCP Config
-                VStack(alignment: .leading, spacing: 16) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("CODING AGENTS")
-                            .font(.system(size: 10, weight: .bold, design: .monospaced))
-                            .foregroundStyle(LoomPalette.emerald)
-                        Text("Claude Code · Codex · Cursor")
-                            .font(.system(size: 18, weight: .semibold, design: .rounded))
-                            .foregroundStyle(LoomPalette.ink)
-                    }
+                // Quick Actions section
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("QUICK LAUNCH")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .tracking(0.6)
+                        .padding(.horizontal, 6)
 
-                    Text("Use stdio MCP directly with the bundled binary, or point any HTTP MCP client to the LAN URL on the left.")
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(LoomPalette.inkSoft)
-
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            Text("STDIO MCP CONFIG")
-                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                                .foregroundStyle(LoomPalette.inkFaint)
-                            Spacer()
-                            Button("Copy JSON") { controller.copy(controller.claudeMCPConfigSnippet, label: "MCP JSON") }
-                                .buttonStyle(.plain)
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(LoomPalette.accent)
+                    IOSCard(padding: 6) {
+                        VStack(spacing: 2) {
+                            quickActionRow("Open Website…", symbol: "safari.fill", color: .blue) {
+                                showURLSheet = true
+                            }
+                            Divider().padding(.leading, 40).opacity(0.4)
+                            quickActionRow("Vezir", symbol: "sparkles", color: .indigo) {
+                                Task { await controller.launchApp("vezir") }
+                            }
+                            Divider().padding(.leading, 40).opacity(0.4)
+                            quickActionRow("Safari", symbol: "compass.drawing", color: .cyan) {
+                                Task { await controller.launchApp("safari") }
+                            }
+                            Divider().padding(.leading, 40).opacity(0.4)
+                            quickActionRow("Notes", symbol: "note.text", color: .yellow) {
+                                Task { await controller.launchApp("notes") }
+                            }
+                            Divider().padding(.leading, 40).opacity(0.4)
+                            quickActionRow("Maps", symbol: "map.fill", color: .green) {
+                                Task { await controller.launchApp("maps") }
+                            }
+                            Divider().padding(.leading, 40).opacity(0.4)
+                            quickActionRow("Calculator", symbol: "plus.forwardslash.minus", color: .orange) {
+                                Task { await controller.launchApp("calculator") }
+                            }
                         }
-                        Text(controller.claudeMCPConfigSnippet)
-                            .font(.system(size: 11.5, design: .monospaced))
-                            .foregroundStyle(LoomPalette.ink.opacity(0.88))
-                            .textSelection(.enabled)
-                            .padding(12)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(LoomPalette.canvas, in: RoundedRectangle(cornerRadius: 10))
-                            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(LoomPalette.hairline, lineWidth: 1))
                     }
-
-                    copyField(title: "WEB CONSOLE URL", value: controller.consoleURL.absoluteString, label: "Console URL")
                 }
-                .padding(22)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(LoomPalette.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(LoomPalette.hairline, lineWidth: 1))
+
+                // Navigation Gestures
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("GESTURES")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .tracking(0.6)
+                        .padding(.horizontal, 6)
+
+                    HStack(spacing: 8) {
+                        compactGestureButton("Scroll Up", symbol: "arrow.up") {
+                            Task { await controller.swipe(up: false) }
+                        }
+                        compactGestureButton("Scroll Down", symbol: "arrow.down") {
+                            Task { await controller.swipe(up: true) }
+                        }
+                    }
+                }
             }
-            .padding(24)
+            .padding(14)
         }
+        .background(.ultraThinMaterial)
     }
 
-    private func copyField(title: String, value: String, label: String) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
+    private func deviceRow(_ dev: DiscoveredDevice) -> some View {
+        let isActive = dev.transport == controller.activeTransport
+        return Button {
+            Task { await controller.selectTransport(dev.transport) }
+        } label: {
+            HStack(spacing: 10) {
+                IOSSquircleIcon(symbol: dev.iconName, color: dev.connected ? dev.badgeColor : .gray, size: 28)
+
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(dev.name)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .lineLimit(1)
+                    Text("\(dev.transportLabel) · \(dev.osVersion)")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 4)
+
+                if isActive {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 14))
+                        .foregroundStyle(.blue)
+                } else {
+                    Circle()
+                        .fill(dev.connected ? Color.green : Color.secondary.opacity(0.35))
+                        .frame(width: 7, height: 7)
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 7)
+            .background(
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .fill(isActive ? Color.blue.opacity(0.12) : Color.clear)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func quickActionRow(_ title: String, symbol: String, color: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                IOSSquircleIcon(symbol: symbol, color: color, size: 24)
                 Text(title)
-                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(LoomPalette.inkFaint)
+                    .font(.system(size: 12.5, weight: .medium))
                 Spacer()
-                Button("Copy") { controller.copy(value, label: label) }
-                    .buttonStyle(.plain)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(TactileScaleButtonStyle())
+    }
+
+    private func compactGestureButton(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: symbol)
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(LoomPalette.accent)
+                Text(title)
+                    .font(.system(size: 11.5, weight: .medium))
             }
-            Text(value)
-                .font(.system(size: 12.5, design: .monospaced))
-                .foregroundStyle(LoomPalette.ink)
-                .textSelection(.enabled)
-                .padding(10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(LoomPalette.canvas, in: RoundedRectangle(cornerRadius: 9))
-                .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(LoomPalette.hairline, lineWidth: 1))
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 8)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75)
+            )
         }
+        .buttonStyle(TactileScaleButtonStyle())
     }
 
-    private func stepRow(_ num: String, _ text: String) -> some View {
-        HStack(alignment: .top, spacing: 10) {
-            Text(num)
-                .font(.system(size: 10, weight: .bold, design: .monospaced))
-                .foregroundStyle(LoomPalette.accent)
-                .frame(width: 20, height: 20)
-                .background(LoomPalette.accent.opacity(0.14), in: Circle())
-            Text(text)
-                .font(.system(size: 12.5))
-                .foregroundStyle(LoomPalette.inkSoft)
-        }
-    }
+    // MARK: Center Hero — Sculpted Titanium iPhone + Floating Glass Pill Dock
 
-    // MARK: Tab 3 — Activity & Daemon Stream
+    private var centerPhoneStage: some View {
+        VStack(spacing: 16) {
+            Spacer(minLength: 8)
 
-    private var activityView: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(spacing: 12) {
-                statCard("STATUS", controller.isRunning ? "ONLINE" : "STANDBY", controller.isRunning ? LoomPalette.emerald : LoomPalette.inkSoft)
-                statCard("DISCOVERED DEVICES", controller.isRunning ? "\(controller.deviceCount)" : "—", LoomPalette.accent)
-                statCard("PENDING APPROVALS", controller.isRunning ? "\(controller.pendingApprovals)" : "—", controller.pendingApprovals > 0 ? LoomPalette.amber : LoomPalette.emerald)
-                statCard("BIND ADDRESS", controller.bindLAN ? "0.0.0.0:\(controller.port)" : "127.0.0.1:\(controller.port)", LoomPalette.ink)
+            // Active Device Subtle Eyebrow
+            if let dev = controller.activeDevice {
+                HStack(spacing: 7) {
+                    Circle()
+                        .fill(controller.isStreaming ? Color.green : Color.blue)
+                        .frame(width: 7, height: 7)
+                    Text(dev.name)
+                        .font(.system(size: 12.5, weight: .semibold))
+                    Text("·")
+                        .foregroundStyle(.tertiary)
+                    Text("iOS \(dev.osVersion)")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                    if controller.frameSeq > 0 {
+                        Text("· #\(controller.frameSeq)")
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 5)
+                .background(.ultraThinMaterial, in: Capsule())
+                .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75))
             }
 
-            VStack(alignment: .leading, spacing: 8) {
-                Text("DAEMON LOG STREAM")
-                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(LoomPalette.inkFaint)
+            // Sculpted Natural Titanium iPhone Frame
+            iphoneBezelView
 
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 6) {
-                        ForEach(Array(controller.logs.enumerated()), id: \.offset) { _, line in
-                            Text(line)
-                                .font(.system(size: 11.5, design: .monospaced))
-                                .foregroundStyle(LoomPalette.inkSoft)
-                                .textSelection(.enabled)
-                                .frame(maxWidth: .infinity, alignment: .leading)
+            // Floating Frosted Glass Pill Dock
+            HStack(spacing: 6) {
+                dockPill(
+                    title: controller.isStreaming ? "Live" : "Stream",
+                    symbol: controller.isStreaming ? "dot.radiowaves.left.and.right" : "play.fill",
+                    active: controller.isStreaming,
+                    activeColor: .green
+                ) {
+                    controller.toggleStream()
+                }
+
+                dockPill(
+                    title: controller.isObserving ? "Inspecting…" : "Inspect",
+                    symbol: "viewfinder",
+                    active: controller.showOCROverlay,
+                    activeColor: .blue
+                ) {
+                    if controller.showOCROverlay && !controller.observedNodes.isEmpty && !controller.isObserving {
+                        withAnimation(.spring(response: 0.25, dampingFraction: 1.0)) {
+                            controller.showOCROverlay = false
+                        }
+                    } else {
+                        Task { await controller.observe(revealBoxes: true) }
+                    }
+                }
+
+                dockPill(title: "URL", symbol: "safari", active: false, activeColor: .blue) {
+                    showURLSheet = true
+                }
+
+                dockPill(title: "Home", symbol: "house", active: false, activeColor: .blue) {
+                    Task { await controller.pressButton("home") }
+                }
+            }
+            .padding(6)
+            .background(.ultraThinMaterial, in: Capsule())
+            .overlay(Capsule().strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.75))
+            .shadow(color: .black.opacity(0.14), radius: 18, y: 8)
+
+            Text(controller.statusCaption)
+                .font(.system(size: 11.5))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .padding(.horizontal, 24)
+
+            Spacer(minLength: 8)
+        }
+        .padding(.horizontal, 20)
+    }
+
+    private var iphoneBezelView: some View {
+        let isDemo = controller.activeTransport == "virtual_demo"
+
+        return ZStack {
+            // Outer Titanium Frame
+            RoundedRectangle(cornerRadius: 48, style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: [
+                            Color(red: 0.30, green: 0.31, blue: 0.34),
+                            Color(red: 0.14, green: 0.15, blue: 0.17),
+                            Color(red: 0.22, green: 0.23, blue: 0.26),
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 48, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.28), lineWidth: 1)
+                )
+                .shadow(color: .black.opacity(0.32), radius: 34, y: 18)
+
+            // Inner Glass Display
+            GeometryReader { geo in
+                ZStack {
+                    Color.black
+
+                    if let frame = controller.liveFrame {
+                        Image(nsImage: frame)
+                            .resizable()
+                            .aspectRatio(contentMode: .fit)
+                            .frame(width: geo.size.width, height: geo.size.height)
+                            .allowsHitTesting(false)
+                    } else if isDemo {
+                        LinearGradient(
+                            colors: [Color(red: 0.08, green: 0.11, blue: 0.18), Color(red: 0.04, green: 0.06, blue: 0.10)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    } else {
+                        VStack(spacing: 12) {
+                            ProgressView()
+                                .controlSize(.regular)
+                                .tint(.white)
+                            Text("Connecting to display…")
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundStyle(.white.opacity(0.75))
                         }
                     }
-                    .padding(14)
+
+                    // Fake Dynamic Island & Home Bar only in Virtual Demo mode
+                    if isDemo {
+                        VStack {
+                            Capsule()
+                                .fill(Color.black)
+                                .frame(width: 82, height: 22)
+                                .overlay(Capsule().strokeBorder(Color.white.opacity(0.08), lineWidth: 0.5))
+                                .padding(.top, 10)
+                            Spacer()
+                            Capsule()
+                                .fill(Color.white.opacity(0.32))
+                                .frame(width: 96, height: 4)
+                                .padding(.bottom, 8)
+                        }
+                        .allowsHitTesting(false)
+                    }
+
+                    // Direct click-to-tap capture layer
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .onTapGesture { location in
+                            guard !isDemo else { return }
+                            let nx = max(0, min(1000, Int((location.x / max(1, geo.size.width)) * 1000.0)))
+                            let ny = max(0, min(1000, Int((location.y / max(1, geo.size.height)) * 1000.0)))
+                            Task { await controller.tapNormalized(x: nx, y: ny) }
+                        }
+
+                    // Optional Crisp OCR Element Overlay (Toggled via Inspect)
+                    if controller.showOCROverlay || isDemo {
+                        ForEach(controller.observedNodes) { node in
+                            let left = (node.x1 / 1000.0) * geo.size.width
+                            let top = (node.y1 / 1000.0) * geo.size.height
+                            let w = max(44, ((node.x2 - node.x1) / 1000.0) * geo.size.width)
+                            let h = max(24, ((node.y2 - node.y1) / 1000.0) * geo.size.height)
+                            let tint: Color = node.isSecure ? .red : (node.isHighRisk ? .orange : .blue)
+
+                            Button {
+                                Task { await controller.tapElement(node) }
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Text(node.label)
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                        .lineLimit(1)
+                                        .foregroundStyle(.white)
+                                    Spacer(minLength: 2)
+                                    Text(node.ref)
+                                        .font(.system(size: 9, weight: .bold, design: .monospaced))
+                                        .foregroundStyle(.white.opacity(0.85))
+                                        .padding(.horizontal, 4)
+                                        .padding(.vertical, 1)
+                                        .background(Color.black.opacity(0.35), in: Capsule())
+                                }
+                                .padding(.horizontal, 7)
+                                .frame(width: w, height: h)
+                                .background(tint.opacity(0.28), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .strokeBorder(tint.opacity(0.85), lineWidth: 1)
+                                )
+                            }
+                            .buttonStyle(TactileScaleButtonStyle())
+                            .position(x: left + w / 2, y: top + h / 2)
+                        }
+                    }
+
+                    // Subtle Tap Ripples
+                    ForEach(controller.tapRipples) { r in
+                        Circle()
+                            .strokeBorder(Color.blue, lineWidth: 2)
+                            .background(Circle().fill(Color.blue.opacity(0.25)))
+                            .frame(width: 30, height: 30)
+                            .position(x: r.nx * geo.size.width, y: r.ny * geo.size.height)
+                            .allowsHitTesting(false)
+                            .transition(.scale(scale: 0.4).combined(with: .opacity))
+                    }
                 }
-                .background(LoomPalette.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(LoomPalette.hairline, lineWidth: 1))
             }
+            .clipShape(RoundedRectangle(cornerRadius: 39, style: .continuous))
+            .padding(9)
         }
-        .padding(24)
+        .frame(width: 282, height: 590)
     }
 
-    private func statCard(_ label: String, _ value: String, _ color: Color) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(label)
-                .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                .foregroundStyle(LoomPalette.inkFaint)
-            Text(value)
-                .font(.system(size: 18, weight: .bold, design: .rounded))
-                .foregroundStyle(color)
+    private func dockPill(
+        title: String,
+        symbol: String,
+        active: Bool,
+        activeColor: Color,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: symbol)
+                    .font(.system(size: 11.5, weight: .semibold))
+                Text(title)
+                    .font(.system(size: 12, weight: .semibold))
+            }
+            .foregroundStyle(active ? activeColor : .primary)
+            .padding(.horizontal, 13)
+            .padding(.vertical, 7)
+            .background(
+                Capsule()
+                    .fill(active ? activeColor.opacity(0.15) : Color.primary.opacity(0.05))
+            )
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(14)
-        .background(LoomPalette.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(LoomPalette.hairline, lineWidth: 1))
+        .buttonStyle(TactileScaleButtonStyle())
+    }
+
+    // MARK: Right Inspector (Policy Firewall + Clean Activity Feed)
+
+    private var rightInspector: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                // Policy Firewall Section
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("POLICY FIREWALL")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .tracking(0.6)
+                        Spacer()
+                        Text(controller.pendingApprovals.isEmpty ? "Clear" : "\(controller.pendingApprovals.count) Pending")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(controller.pendingApprovals.isEmpty ? .green : .orange)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 2.5)
+                            .background(
+                                (controller.pendingApprovals.isEmpty ? Color.green : Color.orange).opacity(0.14),
+                                in: Capsule()
+                            )
+                    }
+                    .padding(.horizontal, 6)
+
+                    if controller.pendingApprovals.isEmpty {
+                        IOSCard(padding: 14) {
+                            HStack(alignment: .top, spacing: 11) {
+                                IOSSquircleIcon(symbol: "checkmark.shield.fill", color: .green, size: 30)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text("Protected")
+                                        .font(.system(size: 13, weight: .semibold))
+                                    Text("Sensitive actions (Pay, Delete, Settings, Passwords) automatically pause here for your 1-tap approval.")
+                                        .font(.system(size: 11.5))
+                                        .foregroundStyle(.secondary)
+                                        .lineSpacing(2)
+                                }
+                            }
+                        }
+                    } else {
+                        ForEach(controller.pendingApprovals) { ticket in
+                            approvalCard(ticket)
+                        }
+                    }
+                }
+
+                // Recent Activity Section
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("ACTIVITY")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .tracking(0.6)
+                        Spacer()
+                        if controller.redactionCount > 0 {
+                            Text("\(controller.redactionCount) PII hidden")
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.horizontal, 6)
+
+                    IOSCard(padding: 10) {
+                        if controller.events.isEmpty {
+                            Text("Actions from Vezir or this console will appear here.")
+                                .font(.system(size: 12))
+                                .foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(6)
+                        } else {
+                            VStack(spacing: 8) {
+                                ForEach(controller.events.prefix(10)) { ev in
+                                    HStack(alignment: .top, spacing: 9) {
+                                        Image(systemName: ev.icon)
+                                            .font(.system(size: 13, weight: .semibold))
+                                            .foregroundStyle(ev.tint)
+                                            .frame(width: 18)
+                                            .padding(.top, 1)
+                                        VStack(alignment: .leading, spacing: 1.5) {
+                                            HStack {
+                                                Text(ev.title)
+                                                    .font(.system(size: 12, weight: .medium))
+                                                    .lineLimit(1)
+                                                Spacer()
+                                                Text(ev.timestamp)
+                                                    .font(.system(size: 10, design: .monospaced))
+                                                    .foregroundStyle(.tertiary)
+                                            }
+                                            if let detail = ev.detail, !detail.isEmpty {
+                                                Text(detail)
+                                                    .font(.system(size: 11))
+                                                    .foregroundStyle(.secondary)
+                                                    .lineLimit(2)
+                                            }
+                                        }
+                                    }
+                                    if ev.id != controller.events.prefix(10).last?.id {
+                                        Divider().opacity(0.35)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(14)
+        }
+        .background(.ultraThinMaterial)
+    }
+
+    private func approvalCard(_ ticket: PendingApproval) -> some View {
+        IOSCard(padding: 14) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text(ticket.riskLevel)
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(.orange)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(Color.orange.opacity(0.16), in: Capsule())
+                    Spacer()
+                    Text("#\(ticket.expectedFrameSeq)")
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                }
+
+                Text(ticket.reason)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .lineSpacing(2)
+
+                HStack(spacing: 8) {
+                    Button {
+                        Task { await controller.decideApproval(ticketID: ticket.id, approve: true) }
+                    } label: {
+                        Text("Approve")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 7)
+                            .background(Color.green, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    .buttonStyle(TactileScaleButtonStyle())
+
+                    Button {
+                        Task { await controller.decideApproval(ticketID: ticket.id, approve: false) }
+                    } label: {
+                        Text("Reject")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.red)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 7)
+                            .background(Color.red.opacity(0.14), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    .buttonStyle(TactileScaleButtonStyle())
+                }
+            }
+        }
+    }
+
+    // MARK: Tab 2 — Connect Vezir (iOS Settings Inset Style)
+
+    private var connectTab: some View {
+        ScrollView {
+            VStack(spacing: 18) {
+                // Hero Pairing Card
+                IOSCard(padding: 20) {
+                    HStack(alignment: .center, spacing: 22) {
+                        // Crisp white iOS QR badge
+                        VStack(spacing: 8) {
+                            if let qr = generateQRCode(from: controller.pairingQRPayload) {
+                                Image(nsImage: qr)
+                                    .interpolation(.none)
+                                    .resizable()
+                                    .frame(width: 144, height: 144)
+                                    .padding(10)
+                                    .background(Color.white, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                    .shadow(color: .black.opacity(0.08), radius: 10, y: 4)
+                            }
+                            Text("Vezir MCP QR")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(.secondary)
+                        }
+
+                        VStack(alignment: .leading, spacing: 14) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Connect Vezir on iPhone")
+                                    .font(.system(size: 20, weight: .semibold, design: .rounded))
+                                Text("Keep your iPhone and Mac on the same Wi-Fi network.")
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(.secondary)
+                            }
+
+                            VStack(spacing: 10) {
+                                copyableSettingRow(
+                                    label: "MCP Endpoint",
+                                    value: controller.mcpURLString,
+                                    symbol: "link",
+                                    color: .blue
+                                ) {
+                                    controller.copy(controller.mcpURLString, label: "MCP URL")
+                                }
+
+                                HStack(spacing: 10) {
+                                    IOSSquircleIcon(symbol: "key.fill", color: .orange, size: 28)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("Bearer Token")
+                                            .font(.system(size: 11, weight: .medium))
+                                            .foregroundStyle(.secondary)
+                                        Text(controller.showToken ? controller.authToken : String(repeating: "•", count: 16))
+                                            .font(.system(size: 12.5, weight: .medium, design: .monospaced))
+                                            .textSelection(.enabled)
+                                    }
+                                    Spacer()
+                                    Button {
+                                        controller.showToken.toggle()
+                                    } label: {
+                                        Image(systemName: controller.showToken ? "eye.slash" : "eye")
+                                            .font(.system(size: 12))
+                                            .foregroundStyle(.secondary)
+                                            .frame(width: 28, height: 28)
+                                            .background(Color.primary.opacity(0.06), in: Circle())
+                                    }
+                                    .buttonStyle(TactileScaleButtonStyle())
+
+                                    Button("Copy") {
+                                        controller.copy(controller.authToken, label: "Bearer Token")
+                                    }
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 6)
+                                    .background(Color.blue, in: Capsule())
+                                    .buttonStyle(TactileScaleButtonStyle())
+
+                                    Button {
+                                        controller.rotateToken()
+                                    } label: {
+                                        Image(systemName: "arrow.triangle.2.circlepath")
+                                            .font(.system(size: 11.5, weight: .semibold))
+                                            .foregroundStyle(.secondary)
+                                            .frame(width: 28, height: 28)
+                                            .background(Color.primary.opacity(0.06), in: Circle())
+                                    }
+                                    .buttonStyle(TactileScaleButtonStyle())
+                                    .help("Generate new token")
+                                }
+                                .padding(10)
+                                .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            }
+
+                            Toggle(isOn: $controller.bindLAN) {
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text("Allow Wi-Fi LAN Access (0.0.0.0)")
+                                        .font(.system(size: 12.5, weight: .medium))
+                                    Text("Required for Vezir on iPhone to reach this Mac")
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            .toggleStyle(.switch)
+                            .tint(.green)
+                            .onChange(of: controller.bindLAN) { _, _ in
+                                if controller.isRunning {
+                                    controller.stop()
+                                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                                        controller.start()
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 3-Step Visual Pairing Guide
+                IOSCard(padding: 18) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("How to Pair in Vezir")
+                            .font(.system(size: 14, weight: .semibold))
+                        stepRow(1, "Open Vezir on your iPhone → Settings → Connections → Add a connection.")
+                        Divider().padding(.leading, 34).opacity(0.4)
+                        stepRow(2, "Choose PhoneLoom, paste the MCP Endpoint and Bearer Token, and tap Connect.")
+                        Divider().padding(.leading, 34).opacity(0.4)
+                        stepRow(3, "Ask Vezir: \"Use PhoneLoom to open Safari and go to mesut.uk\".")
+                    }
+                }
+
+                // Collapsible Desktop Agent MCP Config
+                IOSCard(padding: 16) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            IOSSquircleIcon(symbol: "terminal.fill", color: .purple, size: 26)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text("Claude Code, Cursor & Antigravity MCP")
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                Text("Standard stdio MCP config for desktop AI agents")
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button("Copy JSON") {
+                                controller.copy(controller.claudeMCPConfigSnippet, label: "MCP JSON")
+                            }
+                            .font(.system(size: 12, weight: .semibold))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(Color.primary.opacity(0.08), in: Capsule())
+                            .buttonStyle(TactileScaleButtonStyle())
+
+                            Button {
+                                withAnimation(.spring(response: 0.28, dampingFraction: 1.0)) {
+                                    showMCPConfig.toggle()
+                                }
+                            } label: {
+                                Image(systemName: showMCPConfig ? "chevron.up" : "chevron.down")
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 28, height: 28)
+                                    .background(Color.primary.opacity(0.06), in: Circle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+
+                        if showMCPConfig {
+                            Text(controller.claudeMCPConfigSnippet)
+                                .font(.system(size: 11.5, design: .monospaced))
+                                .textSelection(.enabled)
+                                .padding(12)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        }
+                    }
+                }
+            }
+            .frame(maxWidth: 740)
+            .padding(24)
+            .frame(maxWidth: .infinity)
+        }
+    }
+
+    private func copyableSettingRow(
+        label: String,
+        value: String,
+        symbol: String,
+        color: Color,
+        onCopy: @escaping () -> Void
+    ) -> some View {
+        HStack(spacing: 10) {
+            IOSSquircleIcon(symbol: symbol, color: color, size: 28)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(label)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.secondary)
+                Text(value)
+                    .font(.system(size: 12.5, weight: .medium, design: .monospaced))
+                    .textSelection(.enabled)
+                    .lineLimit(1)
+            }
+            Spacer()
+            Button("Copy", action: onCopy)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(Color.blue, in: Capsule())
+                .buttonStyle(TactileScaleButtonStyle())
+        }
+        .padding(10)
+        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    private func stepRow(_ number: Int, _ text: String) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Text("\(number)")
+                .font(.system(size: 11.5, weight: .bold, design: .rounded))
+                .foregroundStyle(.white)
+                .frame(width: 22, height: 22)
+                .background(Color.blue, in: Circle())
+            Text(text)
+                .font(.system(size: 13))
+                .foregroundStyle(.primary.opacity(0.88))
+        }
+    }
+
+    // MARK: Tab 3 — Firewall & Logs
+
+    private var firewallTab: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                // Summary Metric Tiles
+                HStack(spacing: 12) {
+                    metricTile("Bridge", controller.isRunning ? "Online" : "Standby", symbol: "antenna.radiowaves.left.and.right", color: controller.isRunning ? .green : .gray)
+                    metricTile("Devices", "\(controller.devices.count)", symbol: "iphone", color: .blue)
+                    metricTile("Pending Approvals", "\(controller.pendingApprovals.count)", symbol: "shield.lefthalf.filled", color: controller.pendingApprovals.isEmpty ? .green : .orange)
+                    metricTile("PII Redacted", "\(controller.redactionCount)", symbol: "eye.slash.fill", color: .purple)
+                }
+
+                if !controller.pendingApprovals.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("APPROVAL QUEUE")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .tracking(0.6)
+                        ForEach(controller.pendingApprovals) { ticket in
+                            approvalCard(ticket)
+                        }
+                    }
+                }
+
+                // Daemon Log Card
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("DAEMON LOG")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .tracking(0.6)
+                        Spacer()
+                        Button("Copy Logs") {
+                            controller.copy(controller.logs.joined(separator: "\n"), label: "Logs")
+                        }
+                        .font(.system(size: 11.5, weight: .medium))
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.blue)
+                    }
+
+                    IOSCard(padding: 12) {
+                        LazyVStack(alignment: .leading, spacing: 5) {
+                            ForEach(Array(controller.logs.prefix(80).enumerated()), id: \.offset) { _, line in
+                                Text(line)
+                                    .font(.system(size: 11.5, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                                    .textSelection(.enabled)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
+                    }
+                }
+            }
+            .frame(maxWidth: 820)
+            .padding(24)
+            .frame(maxWidth: .infinity)
+        }
+    }
+
+    private func metricTile(_ title: String, _ value: String, symbol: String, color: Color) -> some View {
+        IOSCard(padding: 14) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    IOSSquircleIcon(symbol: symbol, color: color, size: 26)
+                    Spacer()
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(value)
+                        .font(.system(size: 20, weight: .bold, design: .rounded))
+                    Text(title)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    // MARK: Open URL Sheet
+
+    private var openURLSheet: some View {
+        VStack(spacing: 18) {
+            HStack(spacing: 10) {
+                IOSSquircleIcon(symbol: "safari.fill", color: .blue, size: 32)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Open URL on iPhone")
+                        .font(.system(size: 16, weight: .semibold, design: .rounded))
+                    Text("Opens directly in Safari on \(controller.activeDevice?.name ?? "active device")")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+            }
+
+            TextField("https://mesut.uk", text: $urlInput)
+                .textFieldStyle(.roundedBorder)
+                .font(.system(size: 13.5))
+                .onSubmit {
+                    let target = urlInput
+                    showURLSheet = false
+                    Task { await controller.openURL(target) }
+                }
+
+            HStack {
+                Spacer()
+                Button("Cancel") {
+                    showURLSheet = false
+                }
+                .keyboardShortcut(.cancelAction)
+
+                Button("Open in Safari") {
+                    let target = urlInput
+                    showURLSheet = false
+                    Task { await controller.openURL(target) }
+                }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(22)
+        .frame(width: 390)
     }
 }
 
@@ -872,14 +2121,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let hosting = NSHostingController(rootView: PhoneLoomStudioView(controller: controller))
         let win = NSWindow(contentViewController: hosting)
-        win.title = "PhoneLoom Bridge"
+        win.title = "PhoneLoom"
         win.titleVisibility = .hidden
         win.titlebarAppearsTransparent = true
         win.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
         win.isMovableByWindowBackground = true
-        win.backgroundColor = NSColor(red: 0.035, green: 0.043, blue: 0.063, alpha: 1.0)
-        win.setContentSize(NSSize(width: 1180, height: 750))
-        win.minSize = NSSize(width: 980, height: 660)
+        win.backgroundColor = .clear
+        win.isOpaque = false
+        win.setContentSize(NSSize(width: 1140, height: 760))
+        win.minSize = NSSize(width: 980, height: 690)
         win.isReleasedWhenClosed = false
         win.center()
         win.makeKeyAndOrderFront(nil)
@@ -905,25 +2155,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             btn.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "PhoneLoom Bridge")
         }
         let menu = NSMenu()
-        let status = NSMenuItem(title: controller.isRunning ? "Bridge: ON (:\(controller.port))" : "Bridge: OFF", action: nil, keyEquivalent: "")
+        let status = NSMenuItem(title: controller.isRunning ? "PhoneLoom: Live (:\(controller.port))" : "PhoneLoom: Standby", action: nil, keyEquivalent: "")
         status.isEnabled = false
         menu.addItem(status)
         menu.addItem(.separator())
 
         let toggleItem = NSMenuItem(
-            title: controller.isRunning ? "Turn Server OFF" : "Turn Server ON",
+            title: controller.isRunning ? "Turn Bridge OFF" : "Turn Bridge ON",
             action: #selector(toggleFromMenu),
             keyEquivalent: "t"
         )
         toggleItem.target = self
         menu.addItem(toggleItem)
 
-        let showItem = NSMenuItem(title: "Show Console Window", action: #selector(showWindow), keyEquivalent: "o")
+        let showItem = NSMenuItem(title: "Show PhoneLoom Window", action: #selector(showWindow), keyEquivalent: "o")
         showItem.target = self
         menu.addItem(showItem)
         menu.addItem(.separator())
 
-        let quitItem = NSMenuItem(title: "Quit PhoneLoom Bridge", action: #selector(quitApp), keyEquivalent: "q")
+        let quitItem = NSMenuItem(title: "Quit PhoneLoom", action: #selector(quitApp), keyEquivalent: "q")
         quitItem.target = self
         menu.addItem(quitItem)
         item.menu = menu
