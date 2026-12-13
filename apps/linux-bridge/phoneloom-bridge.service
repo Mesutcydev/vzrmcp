@@ -1,0 +1,12 @@
+[Unit]
+Description=PhoneLoom Bridge & Streamable HTTP MCP Daemon (phoned)
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/phoned serve --host 0.0.0.0 --port 7740
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

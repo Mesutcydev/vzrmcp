@@ -1,0 +1,12 @@
+/target/
+**/.build/
+**/.swiftpm/
+*.xcworkspace/xcuserdata/
+*.xcodeproj/xcuserdata/
+DerivedData/
+.DS_Store
+*.p12
+*.mobileprovision
+*.pairingfile
+*.pcapSD
+__pycache__/

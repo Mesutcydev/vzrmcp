@@ -1,0 +1,10 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=PhoneLoom Bridge
+Comment=One-click ON/OFF Bridge, Live Console, and Streamable HTTP MCP Server for iPhone & Vezir
+Exec=%h/.local/bin/phoneloom-bridge
+Icon=phoneloom-bridge
+Terminal=false
+Categories=Development;Utility;Network;
+StartupNotify=true

@@ -1,0 +1,4 @@
+module PhoneCoreFFI {
+    header "phonecore.h"
+    export *
+}

@@ -1,0 +1,12 @@
+[package]
+name = "phonecore-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "C-ABI staticlib/cdylib bridge exposing phonecore to iOS/macOS Swift (PhoneUseKit)."
+
+[lib]
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[dependencies]
+phonecore = { path = "../phonecore" }

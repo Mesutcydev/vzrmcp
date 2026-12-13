@@ -1,0 +1,29 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  rust-linux:
+    name: Rust Core & Linux Bridge (ubuntu-latest)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --workspace
+      - run: cargo build --release --workspace
+      - run: python3 -m py_compile apps/linux-bridge/phoneloom-bridge-linux.py
+      - run: bash -n apps/linux-bridge/install-linux.sh
+
+  rust-and-swift-macos:
+    name: Rust Core & Swift PhoneUseKit (macos-15)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --workspace
+      - run: cargo build --release -p phoned
+      - run: cd apple/PhoneUseKit && swift test
+      - run: bash -n scripts/build-macos-bridge.sh

@@ -1,0 +1,500 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>PhoneLoom Console</title>
+  <style>
+    :root {
+      --bg: #090b10;
+      --surface: #10141d;
+      --surface-2: #151b27;
+      --hairline: rgba(255, 255, 255, 0.08);
+      --hairline-strong: rgba(255, 255, 255, 0.15);
+      --ink: #f1f5fb;
+      --ink-soft: #94a3b8;
+      --ink-faint: #64748b;
+      --accent: #3b82f6;
+      --emerald: #34d399;
+      --amber: #fbbf24;
+      --crimson: #f87171;
+      --mono: "SF Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", system-ui, sans-serif;
+    }
+    * { box-sizing: border-box; -webkit-font-smoothing: antialiased; }
+    html, body { height: 100%; margin: 0; background: var(--bg); color: var(--ink); font-family: var(--sans); overflow: hidden; }
+
+    .layout {
+      display: grid;
+      grid-template-columns: 300px minmax(360px, 1fr) 330px;
+      height: 100vh;
+      width: 100vw;
+    }
+    @media (max-width: 1020px) {
+      html, body { overflow: auto; }
+      .layout { grid-template-columns: 1fr; height: auto; }
+    }
+
+    .pane {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      padding: 18px;
+      overflow-y: auto;
+      border-right: 1px solid var(--hairline);
+    }
+    .pane:last-child { border-right: none; border-left: 1px solid var(--hairline); }
+    .center-pane {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 18px;
+      position: relative;
+      background:
+        radial-gradient(ellipse 65% 55% at 50% 42%, rgba(59, 130, 246, 0.09), transparent 72%),
+        radial-gradient(ellipse 40% 35% at 50% 80%, rgba(52, 211, 153, 0.05), transparent 70%),
+        var(--bg);
+      overflow: hidden;
+    }
+
+    .eyebrow {
+      font-family: var(--mono);
+      font-size: 10px;
+      font-weight: 600;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      color: var(--ink-faint);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--hairline);
+      border-radius: 14px;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .device-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 9px 10px;
+      border-radius: 10px;
+      background: rgba(255, 255, 255, 0.025);
+      border: 1px solid var(--hairline);
+      transition: border-color 140ms ease, background 140ms ease;
+    }
+    .device-row.active {
+      border-color: rgba(59, 130, 246, 0.45);
+      background: rgba(59, 130, 246, 0.08);
+    }
+    .device-name { font-size: 12.5px; font-weight: 600; color: var(--ink); }
+    .device-sub { font-size: 11px; color: var(--ink-soft); font-family: var(--mono); margin-top: 2px; }
+
+    .dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
+    .dot.on { background: var(--emerald); box-shadow: 0 0 8px rgba(52, 211, 153, 0.7); }
+    .dot.off { background: var(--ink-faint); }
+
+    /* Sculpted Titanium iPhone Frame */
+    .iphone-bezel {
+      position: relative;
+      width: 304px;
+      height: 626px;
+      border-radius: 48px;
+      padding: 11px;
+      background: linear-gradient(145deg, #2b3242, #151923 48%, #262d3d);
+      box-shadow:
+        0 32px 80px rgba(0, 0, 0, 0.68),
+        0 0 0 1px rgba(255, 255, 255, 0.14),
+        inset 0 1px 1px rgba(255, 255, 255, 0.2);
+      flex-shrink: 0;
+    }
+    .iphone-screen {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      border-radius: 38px;
+      background: linear-gradient(180deg, #0b0f18 0%, #070a10 100%);
+      overflow: hidden;
+      border: 1px solid rgba(255, 255, 255, 0.06);
+    }
+    .dynamic-island {
+      position: absolute;
+      top: 10px;
+      left: 50%;
+      transform: translateX(-50%);
+      width: 86px;
+      height: 24px;
+      border-radius: 999px;
+      background: #020306;
+      border: 1px solid rgba(255, 255, 255, 0.06);
+      z-index: 10;
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      padding-right: 8px;
+    }
+    .island-lens {
+      width: 7px; height: 7px; border-radius: 50%;
+      background: radial-gradient(circle at 35% 35%, #2a4374, #090e1a);
+    }
+    .grid-overlay {
+      position: absolute; inset: 0; pointer-events: none;
+      background-image:
+        linear-gradient(to right, rgba(255, 255, 255, 0.03) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(255, 255, 255, 0.03) 1px, transparent 1px);
+      background-size: 25% 12.5%;
+    }
+    .home-indicator {
+      position: absolute; bottom: 8px; left: 50%; transform: translateX(-50%);
+      width: 104px; height: 4px; border-radius: 999px;
+      background: rgba(255, 255, 255, 0.28); pointer-events: none;
+    }
+
+    .el-box {
+      position: absolute;
+      border: 1px solid rgba(96, 165, 250, 0.55);
+      background: rgba(59, 130, 246, 0.11);
+      backdrop-filter: blur(4px);
+      border-radius: 10px;
+      padding: 6px 9px;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-size: 11.5px;
+      font-weight: 500;
+      color: #eaf2ff;
+      transition: transform 100ms ease-out, background 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
+      user-select: none;
+    }
+    .el-box:hover {
+      background: rgba(59, 130, 246, 0.24);
+      border-color: rgba(147, 197, 253, 0.85);
+      box-shadow: 0 6px 20px rgba(59, 130, 246, 0.18);
+    }
+    .el-box:active { transform: scale(0.975); }
+    .el-box.risk {
+      border-color: rgba(251, 191, 36, 0.65);
+      background: rgba(251, 191, 36, 0.12);
+      color: #fef3c7;
+    }
+    .el-box.risk:hover { background: rgba(251, 191, 36, 0.24); }
+    .el-box.secure {
+      border-color: rgba(248, 113, 113, 0.7);
+      background: rgba(239, 68, 68, 0.14);
+      color: #fee2e2;
+    }
+    .el-ref {
+      font-family: var(--mono);
+      font-size: 9.5px;
+      padding: 2px 5px;
+      border-radius: 5px;
+      background: rgba(0, 0, 0, 0.42);
+      color: rgba(255, 255, 255, 0.8);
+      flex-shrink: 0;
+    }
+
+    .stage-dock {
+      margin-top: 14px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px;
+      border-radius: 999px;
+      background: rgba(16, 20, 29, 0.9);
+      border: 1px solid var(--hairline-strong);
+      backdrop-filter: blur(12px);
+    }
+
+    .btn {
+      font-family: var(--sans);
+      font-size: 12px;
+      font-weight: 500;
+      border: 1px solid transparent;
+      border-radius: 999px;
+      padding: 7px 14px;
+      cursor: pointer;
+      color: var(--ink);
+      background: rgba(255, 255, 255, 0.07);
+      transition: transform 100ms ease-out, background 140ms ease, border-color 140ms ease;
+    }
+    .btn:hover { background: rgba(255, 255, 255, 0.13); }
+    .btn:active { transform: scale(0.96); }
+    .btn.primary { background: var(--accent); color: #fff; }
+    .btn.primary:hover { background: #2563eb; }
+    .btn.approve { background: rgba(52, 211, 153, 0.18); color: var(--emerald); border-color: rgba(52, 211, 153, 0.4); border-radius: 8px; }
+    .btn.approve:hover { background: rgba(52, 211, 153, 0.28); }
+    .btn.reject { background: rgba(248, 113, 113, 0.14); color: var(--crimson); border-color: rgba(248, 113, 113, 0.35); border-radius: 8px; }
+    .btn.reject:hover { background: rgba(248, 113, 113, 0.24); }
+
+    .ticket {
+      background: linear-gradient(180deg, rgba(251, 191, 36, 0.1), rgba(251, 191, 36, 0.04));
+      border: 1px solid rgba(251, 191, 36, 0.38);
+      border-radius: 12px;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-family: var(--mono);
+      font-size: 10px;
+      font-weight: 600;
+      padding: 3px 8px;
+      border-radius: 999px;
+      background: rgba(251, 191, 36, 0.16);
+      color: var(--amber);
+      width: fit-content;
+    }
+    .badge.ok { background: rgba(52, 211, 153, 0.14); color: var(--emerald); }
+    .badge.red { background: rgba(248, 113, 113, 0.14); color: var(--crimson); }
+
+    .meta { font-size: 11.5px; color: var(--ink-soft); line-height: 1.45; }
+    .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+
+    pre {
+      margin: 0;
+      padding: 10px;
+      border-radius: 10px;
+      background: #07090e;
+      border: 1px solid var(--hairline);
+      font-family: var(--mono);
+      font-size: 10.5px;
+      line-height: 1.5;
+      color: #a9b9d4;
+      overflow: auto;
+      max-height: 260px;
+    }
+
+    .stat-bar {
+      display: flex;
+      gap: 6px;
+      margin-top: 10px;
+      font-family: var(--mono);
+      font-size: 10.5px;
+      color: var(--ink-faint);
+    }
+  </style>
+</head>
+<body>
+  <div class="layout">
+    <!-- Left: Devices & Redacted State -->
+    <aside class="pane">
+      <div class="eyebrow">
+        <span>Devices &amp; Transports</span>
+        <span id="device-count">0</span>
+      </div>
+      <div id="devices" class="card">
+        <div class="meta">Scanning transports…</div>
+      </div>
+
+      <div class="eyebrow" style="margin-top: 4px;">
+        <span>Redacted Scene JSON</span>
+        <span id="frame-badge">Frame —</span>
+      </div>
+      <pre id="snapshot-json">{}</pre>
+    </aside>
+
+    <!-- Center: Sculpted iPhone Interactive Viewport -->
+    <section class="center-pane">
+      <div class="iphone-bezel">
+        <div class="iphone-screen">
+          <div class="dynamic-island"><div class="island-lens"></div></div>
+          <div class="grid-overlay"></div>
+          <div id="stage" style="position:absolute;inset:0;"></div>
+          <div class="home-indicator"></div>
+        </div>
+      </div>
+
+      <div class="stage-dock">
+        <button class="btn primary" onclick="observe()">Observe</button>
+        <button class="btn" onclick="sendSwipe()">Scroll</button>
+        <button class="btn" onclick="pressHome()">Home</button>
+        <button class="btn" onclick="refreshAll()">Sync</button>
+      </div>
+      <div id="status-strip" class="stat-bar">Click any element inside the iPhone to test the Policy Firewall</div>
+    </section>
+
+    <!-- Right: Policy Firewall & Live Audit Log -->
+    <aside class="pane">
+      <div class="eyebrow">
+        <span>Policy Firewall Queue</span>
+        <span id="approval-count" class="badge ok">0 pending</span>
+      </div>
+      <div id="approvals" class="card">
+        <div class="meta">All clear. Sensitive actions (Pay, Transfer, Delete, Credentials) automatically pause here for 1-tap human approval.</div>
+      </div>
+
+      <div class="eyebrow" style="margin-top: 4px;">
+        <span>Live Audit Stream</span>
+        <span id="redaction-badge">0 redacted</span>
+      </div>
+      <pre id="log" style="flex:1; max-height:none;">PhoneLoom Console ready.</pre>
+    </aside>
+  </div>
+
+  <script>
+    let lastTicketMeta = {};
+
+    function logLine(msg) {
+      const el = document.getElementById('log');
+      const ts = new Date().toLocaleTimeString([], { hour12: false });
+      el.textContent = `[${ts}] ${msg}\n` + el.textContent;
+    }
+
+    async function api(path, opts = {}) {
+      const res = await fetch(path, {
+        headers: { 'Content-Type': 'application/json' },
+        ...opts,
+      });
+      return res.json();
+    }
+
+    async function loadDevices() {
+      const data = await api('/api/v1/devices');
+      const list = data.devices || [];
+      document.getElementById('device-count').textContent = `${list.length} found`;
+      const box = document.getElementById('devices');
+      box.innerHTML = '';
+      list.slice(0, 6).forEach((d, idx) => {
+        const row = document.createElement('div');
+        row.className = 'device-row' + (idx === 0 ? ' active' : '');
+        row.innerHTML = `
+          <div>
+            <div class="device-name">${d.name}</div>
+            <div class="device-sub">${d.transport} · iOS ${d.os_version}</div>
+          </div>
+          <span class="dot ${d.connected ? 'on' : 'off'}"></span>`;
+        box.appendChild(row);
+      });
+      if (list.length > 6) {
+        const more = document.createElement('div');
+        more.className = 'meta';
+        more.style.padding = '2px 4px';
+        more.textContent = `+ ${list.length - 6} additional paired devices discovered`;
+        box.appendChild(more);
+      }
+    }
+
+    async function observe() {
+      const snap = await api('/api/v1/observe', { method: 'POST', body: '{}' });
+      document.getElementById('frame-badge').textContent = `Frame #${snap.frame_seq}`;
+      document.getElementById('redaction-badge').textContent = `${(snap.redactions || []).length} redacted`;
+      document.getElementById('snapshot-json').textContent = JSON.stringify(snap, null, 2);
+      renderStage(snap);
+      logLine(`observe → frame #${snap.frame_seq} · ${(snap.elements || []).length} nodes · ${(snap.redactions || []).length} redactions`);
+    }
+
+    function renderStage(snap) {
+      const stage = document.getElementById('stage');
+      stage.innerHTML = '';
+      (snap.elements || []).forEach(el => {
+        const [x1, y1, x2, y2] = el.box;
+        const isHighRisk = /pay|buy|delete|transfer|checkout|erase/i.test(el.label);
+        const node = document.createElement('div');
+        node.className = 'el-box' + (el.is_secure ? ' secure' : isHighRisk ? ' risk' : '');
+        node.style.left = `${x1 / 10}%`;
+        node.style.top = `${y1 / 10}%`;
+        node.style.width = `${Math.max(8, (x2 - x1) / 10)}%`;
+        node.style.height = `${Math.max(4.5, (y2 - y1) / 10)}%`;
+        node.innerHTML = `<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${el.label}</span><span class="el-ref">${el.ref}</span>`;
+        node.onclick = () => tapElement(el.ref, el.label);
+        stage.appendChild(node);
+      });
+    }
+
+    async function tapElement(refId, label) {
+      const res = await api('/api/v1/act', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'tap', ref: refId })
+      });
+      const v = res.verdict || {};
+      if (v.ticket_id) {
+        lastTicketMeta[v.ticket_id] = { action: 'tap', ref: refId, label };
+      }
+      document.getElementById('status-strip').textContent =
+        res.executed ? `Executed tap(${refId}) · ${v.risk_level}` : `Blocked by Firewall · ${v.risk_level} (${v.ticket_id || 'denied'})`;
+      logLine(`tap(${refId} "${label}") → ${v.decision} [${v.risk_level}]`);
+      await loadApprovals();
+      if (res.executed) await observe();
+    }
+
+    async function sendSwipe() {
+      const res = await api('/api/v1/act', { method: 'POST', body: JSON.stringify({ action: 'swipe' }) });
+      logLine(`swipe → ${res.verdict?.decision}`);
+    }
+
+    async function pressHome() {
+      const res = await api('/api/v1/act', { method: 'POST', body: JSON.stringify({ action: 'press_button', button: 'home' }) });
+      logLine(`press_button(home) → ${res.verdict?.decision}`);
+    }
+
+    async function loadApprovals() {
+      const data = await api('/api/v1/approvals');
+      const items = data.pending || [];
+      const badge = document.getElementById('approval-count');
+      badge.textContent = `${items.length} pending`;
+      badge.className = 'badge ' + (items.length ? '' : 'ok');
+
+      const container = document.getElementById('approvals');
+      if (!items.length) {
+        container.innerHTML = '<div class="meta">All clear. Sensitive actions (Pay, Transfer, Delete, Credentials) pause here for 1-tap human approval.</div>';
+        return;
+      }
+      container.innerHTML = '';
+      items.forEach(t => {
+        const card = document.createElement('div');
+        card.className = 'ticket';
+        card.innerHTML = `
+          <div class="row" style="justify-content:space-between;">
+            <span class="badge">${t.risk_level}</span>
+            <span class="meta" style="font-family:var(--mono);font-size:10px;">${t.ticket_id} · F#${t.expected_frame_seq}</span>
+          </div>
+          <div style="font-size:12.5px;font-weight:600;">${t.reason}</div>
+          <div class="row">
+            <button class="btn approve" style="flex:1" onclick="decide('${t.ticket_id}', true)">Approve &amp; Run</button>
+            <button class="btn reject" style="flex:1" onclick="decide('${t.ticket_id}', false)">Reject</button>
+          </div>`;
+        container.appendChild(card);
+      });
+    }
+
+    async function decide(ticketId, approve) {
+      await api('/api/v1/approvals/decide', {
+        method: 'POST',
+        body: JSON.stringify({ ticket_id: ticketId, approve })
+      });
+      logLine(`ticket ${ticketId} → ${approve ? 'APPROVED' : 'REJECTED'}`);
+      if (approve && lastTicketMeta[ticketId]) {
+        const meta = lastTicketMeta[ticketId];
+        const exec = await api('/api/v1/act', {
+          method: 'POST',
+          body: JSON.stringify({ action: meta.action, ref: meta.ref, approval_ticket_id: ticketId })
+        });
+        logLine(`replay(${ticketId}) → executed=${exec.executed}`);
+        if (exec.executed) await observe();
+      }
+      await loadApprovals();
+    }
+
+    async function refreshAll() {
+      await loadDevices();
+      await observe();
+      await loadApprovals();
+    }
+
+    refreshAll();
+  </script>
+</body>
+</html>

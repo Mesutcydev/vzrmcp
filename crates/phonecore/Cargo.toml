@@ -1,0 +1,8 @@
+[package]
+name = "phonecore"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Zero-dependency clean-room iPhone phone-use core: perception schema, regional tile hashing, PII redaction, deterministic policy firewall, and self-healing playbook IR."
+
+[dependencies]
