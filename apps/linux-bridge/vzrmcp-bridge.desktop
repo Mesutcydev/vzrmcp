@@ -1,10 +1,10 @@
 [Desktop Entry]
 Version=1.0
 Type=Application
-Name=PhoneLoom Bridge
+Name=vzrmcp
 Comment=One-click ON/OFF Bridge, Live Console, and Streamable HTTP MCP Server for iPhone & Vezir
-Exec=%h/.local/bin/phoneloom-bridge
-Icon=phoneloom-bridge
+Exec=%h/.local/bin/vzrmcp-bridge
+Icon=vzrmcp-bridge
 Terminal=false
 Categories=Development;Utility;Network;
 StartupNotify=true

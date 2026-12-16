@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """
-PhoneLoom Bridge for Linux — Native GTK + WebKitGTK ON/OFF Desktop App & Embedded Console.
+vzrmcp for Linux — Native GTK + WebKitGTK ON/OFF Desktop App & Embedded Console.
 
 Features:
 - One-click Turn Server ON / OFF switch managing the Rust `phoned` daemon
-- Embedded Live Web Console (WebKit2GTK) matching PhoneLoom's dark Studio palette (#090B10)
+- Embedded Live Web Console (WebKit2GTK) matching vzrmcp's dark Studio palette (#090B10)
 - Connect Vezir tab with LAN IP detection, Streamable HTTP MCP URL, and Bearer Token controls
 - Live Daemon Activity log stream
 - Graceful fallback to Tkinter + default browser if PyGObject / WebKit2GTK are not installed
@@ -25,7 +25,7 @@ import webbrowser
 from pathlib import Path
 from typing import Callable, Optional
 
-CONFIG_DIR = Path.home() / ".config" / "phoneloom"
+CONFIG_DIR = Path.home() / ".config" / "vzrmcp"
 CONFIG_FILE = CONFIG_DIR / "bridge.json"
 
 
@@ -66,7 +66,7 @@ class BridgeController:
         self.lan_ip = detect_lan_ip()
         self.token = self._load_or_create_token()
         self.logs: list[str] = []
-        self._log(f"PhoneLoom Bridge (Linux) ready on {self.lan_ip}")
+        self._log(f"vzrmcp (Linux) ready on {self.lan_ip}")
 
     @property
     def console_url(self) -> str:
@@ -226,7 +226,7 @@ def run_gtk_ui() -> bool:
         Gdk.Screen.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
     )
 
-    win = Gtk.Window(title="PhoneLoom Bridge & Console")
+    win = Gtk.Window(title="vzrmcp & Console")
     win.set_default_size(1160, 740)
 
     root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
@@ -237,8 +237,8 @@ def run_gtk_ui() -> bool:
     toolbar.get_style_context().add_class("toolbar")
     root.pack_start(toolbar, False, False, 0)
 
-    title_lbl = Gtk.Label(label="PhoneLoom Bridge")
-    title_lbl.set_markup("<b>PhoneLoom Bridge</b>")
+    title_lbl = Gtk.Label(label="vzrmcp")
+    title_lbl.set_markup("<b>vzrmcp</b>")
     toolbar.pack_start(title_lbl, False, False, 0)
 
     status_lbl = Gtk.Label(label="STANDBY")
@@ -265,7 +265,7 @@ def run_gtk_ui() -> bool:
     console_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
     standby_lbl = Gtk.Label()
     standby_lbl.set_markup(
-        "<span size='x-large' weight='bold'>PhoneLoom Console is Standing By</span>\n\n"
+        "<span size='x-large' weight='bold'>vzrmcp Console is Standing By</span>\n\n"
         "<span foreground='#94a3b8'>Click <b>Turn Server ON</b> to boot the local Streamable HTTP MCP bridge,\n"
         "0..1000 viewport console, and out-of-band Policy Firewall.</span>"
     )
@@ -295,7 +295,7 @@ def run_gtk_ui() -> bool:
     lan_check = Gtk.CheckButton(label="Allow iPhone on Wi-Fi LAN (0.0.0.0)")
     lan_check.set_active(True)
 
-    card.pack_start(Gtk.Label(label="Vezir MCP Endpoint (Settings › Connections › PhoneLoom)", xalign=0), False, False, 0)
+    card.pack_start(Gtk.Label(label="Vezir MCP Endpoint (Settings › Connections › vzrmcp)", xalign=0), False, False, 0)
     card.pack_start(mcp_entry, False, False, 0)
     card.pack_start(Gtk.Label(label="Bearer Token", xalign=0), False, False, 0)
     card.pack_start(token_entry, False, False, 0)
@@ -376,7 +376,7 @@ def run_tk_fallback() -> None:
     import tkinter as tk
 
     root = tk.Tk()
-    root.title("PhoneLoom Bridge (Linux)")
+    root.title("vzrmcp (Linux)")
     root.geometry("460x360")
     root.configure(bg="#090b10")
 
@@ -395,7 +395,7 @@ def run_tk_fallback() -> None:
 
     ctrl = BridgeController(on_update=lambda: root.after(0, refresh))
 
-    tk.Label(root, text="PhoneLoom Bridge", font=("Sans", 16, "bold"), fg="#f1f5fb", bg="#090b10").pack(pady=(16, 4))
+    tk.Label(root, text="vzrmcp", font=("Sans", 16, "bold"), fg="#f1f5fb", bg="#090b10").pack(pady=(16, 4))
     tk.Label(root, textvariable=status_var, font=("Monospace", 11, "bold"), fg="#34d399", bg="#090b10").pack()
 
     btn = tk.Button(root, text="Turn Server ON", command=ctrl.toggle, fg="white", bg="#16a34a", relief="flat", height=2, width=24)

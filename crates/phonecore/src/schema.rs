@@ -1,4 +1,4 @@
-//! Canonical resolution-independent schema shared across all PhoneLoom transports,
+//! Canonical resolution-independent schema shared across all vzrmcp transports,
 //! MCP tools, Web Console, iOS FFI, and Vezir Bridge envelopes.
 
 use crate::json::JsonValue;

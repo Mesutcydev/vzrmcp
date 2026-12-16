@@ -1,4 +1,4 @@
-//! PhoneLoom Core (`phonecore`)
+//! vzrmcp Core (`phonecore`)
 //!
 //! Zero-dependency, clean-room Rust engine powering both:
 //! - On-device iOS self-control (compiled via `phonecore-ffi` -> XCFramework)
@@ -175,6 +175,24 @@ mod tests {
             Some(&ticket_id),
         );
         assert!(matches!(v_stale, PolicyVerdict::Deny { .. }));
+    }
+
+    #[test]
+    fn turkish_high_risk_labels_require_approval() {
+        let mut snap = sample_snapshot(20);
+        snap.elements[1].label = "Ödeme Yap".into();
+        let mut fw = PolicyFirewall::new(PolicyConfig::default());
+        let v = fw.evaluate(
+            &ActionCommand::Tap {
+                target: ActionTarget::Ref("e2".into()),
+            },
+            Some(&snap),
+            None,
+        );
+        assert!(
+            matches!(v, PolicyVerdict::RequireApproval { risk: RiskTier::HighRiskAction, .. }),
+            "expected Turkish payment label to require high-risk approval, got {v:?}"
+        );
     }
 
     #[test]

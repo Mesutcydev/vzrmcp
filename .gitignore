@@ -10,3 +10,6 @@ DerivedData/
 *.pairingfile
 *.pcapSD
 __pycache__/
+
+# Local design sketches / mockups
+sketches/

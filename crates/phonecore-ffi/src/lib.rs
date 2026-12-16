@@ -19,7 +19,7 @@ fn to_c_string(s: String) -> *mut c_char {
 }
 
 #[no_mangle]
-pub extern "C" fn phoneloom_redact_text(input_utf8: *const c_char) -> *mut c_char {
+pub extern "C" fn vzrmcp_redact_text(input_utf8: *const c_char) -> *mut c_char {
     if input_utf8.is_null() {
         return std::ptr::null_mut();
     }
@@ -39,7 +39,7 @@ pub extern "C" fn phoneloom_redact_text(input_utf8: *const c_char) -> *mut c_cha
 }
 
 #[no_mangle]
-pub extern "C" fn phoneloom_evaluate_action(request_json_utf8: *const c_char) -> *mut c_char {
+pub extern "C" fn vzrmcp_evaluate_action(request_json_utf8: *const c_char) -> *mut c_char {
     if request_json_utf8.is_null() {
         return std::ptr::null_mut();
     }
@@ -114,7 +114,7 @@ pub extern "C" fn phoneloom_evaluate_action(request_json_utf8: *const c_char) ->
 }
 
 #[no_mangle]
-pub extern "C" fn phoneloom_tile_fingerprint(
+pub extern "C" fn vzrmcp_tile_fingerprint(
     luma_ptr: *const u8,
     width: usize,
     height: usize,
@@ -134,7 +134,7 @@ pub extern "C" fn phoneloom_tile_fingerprint(
 }
 
 #[no_mangle]
-pub extern "C" fn phoneloom_free_string(ptr: *mut c_char) {
+pub extern "C" fn vzrmcp_free_string(ptr: *mut c_char) {
     if !ptr.is_null() {
         unsafe {
             let _ = CString::from_raw(ptr);
@@ -149,16 +149,16 @@ mod tests {
     #[test]
     fn ffi_redact_and_policy_roundtrip() {
         let input = CString::new("OTP code is 991234").unwrap();
-        let out_ptr = phoneloom_redact_text(input.as_ptr());
+        let out_ptr = vzrmcp_redact_text(input.as_ptr());
         assert!(!out_ptr.is_null());
         let out_str = unsafe { CStr::from_ptr(out_ptr).to_str().unwrap().to_string() };
-        phoneloom_free_string(out_ptr);
+        vzrmcp_free_string(out_ptr);
         assert!(out_str.contains("[REDACTED:OTP]"));
 
         let req = CString::new(r#"{"action":"tap","label":"Pay $19.99"}"#).unwrap();
-        let verdict_ptr = phoneloom_evaluate_action(req.as_ptr());
+        let verdict_ptr = vzrmcp_evaluate_action(req.as_ptr());
         let verdict_str = unsafe { CStr::from_ptr(verdict_ptr).to_str().unwrap().to_string() };
-        phoneloom_free_string(verdict_ptr);
+        vzrmcp_free_string(verdict_ptr);
         assert!(verdict_str.contains("require_approval"));
         assert!(verdict_str.contains("HIGH_RISK_ACTION"));
     }

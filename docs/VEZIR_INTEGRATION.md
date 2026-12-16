@@ -1,4 +1,4 @@
-# Integrating PhoneLoom With Vezir (App Store vs. Sideload)
+# Integrating vzrmcp With Vezir (App Store vs. Sideload)
 
 Vezir (`~/Desktop/vezir`) already maintains separate App Store and Sideload/AltStore entitlement profiles (`IOSLocalLLM-AppStore.entitlements` vs `IOSLocalLLM.entitlements`) and a 4-tier risk model (`SAFE_READ`, `LOW_RISK_ACTION`, `MEDIUM_RISK_ACTION`, `HIGH_RISK_ACTION`).
 

@@ -59,6 +59,23 @@ impl Default for PolicyConfig {
                 "trust this computer".into(),
                 "sign out".into(),
                 "factory".into(),
+                // Turkish UI labels: the owner and device are Turkish.
+                "ödeme".into(),
+                "öde".into(),
+                "satın al".into(),
+                "satınal".into(),
+                "sipariş ver".into(),
+                "siparişi tamamla".into(),
+                "sil".into(),
+                "kaldır".into(),
+                "hesabı sil".into(),
+                "aktar".into(),
+                "havale".into(),
+                "onayla".into(),
+                "izin ver".into(),
+                "güven".into(),
+                "çıkış yap".into(),
+                "sıfırla".into(),
             ],
             medium_risk_keywords: vec![
                 "send".into(),
@@ -71,6 +88,16 @@ impl Default for PolicyConfig {
                 "install".into(),
                 "download".into(),
                 "subscribe".into(),
+                // Turkish
+                "gönder".into(),
+                "yolla".into(),
+                "paylaş".into(),
+                "yayınla".into(),
+                "yanıtla".into(),
+                "cevapla".into(),
+                "indir".into(),
+                "yükle".into(),
+                "abone ol".into(),
             ],
         }
     }
@@ -133,11 +160,19 @@ pub struct ApprovalTicket {
     pub ticket_id: String,
     pub device_id: String,
     pub action_kind: String,
+    /// Canonical form of the exact action this ticket was issued for. A ticket
+    /// approved for one action must never authorize a different one.
+    pub action_signature: String,
     pub risk: RiskTier,
     pub reason: String,
     pub expected_frame_seq: u64,
     pub target_box: Option<NormalizedRect>,
     pub approved: Option<bool>,
+}
+
+/// Stable fingerprint of an action, including its target/text/coordinates.
+pub fn action_signature(action: &ActionCommand) -> String {
+    format!("{action:?}")
 }
 
 impl ApprovalTicket {
@@ -197,7 +232,28 @@ impl PolicyFirewall {
                         reason: format!("Approval ticket {tid} was not approved."),
                     };
                 }
+                if ticket.action_kind != action.kind_name()
+                    || ticket.action_signature != action_signature(action)
+                {
+                    return PolicyVerdict::Deny {
+                        risk: RiskTier::HighRiskAction,
+                        reason: format!(
+                            "Approval ticket {tid} was issued for a different action ({}), not {}.",
+                            ticket.action_kind,
+                            action.kind_name()
+                        ),
+                    };
+                }
                 if let Some(snap) = snapshot {
+                    if ticket.device_id != "unknown" && ticket.device_id != snap.device_id {
+                        return PolicyVerdict::Deny {
+                            risk: ticket.risk,
+                            reason: format!(
+                                "Approval ticket {tid} was issued for device '{}', not '{}'.",
+                                ticket.device_id, snap.device_id
+                            ),
+                        };
+                    }
                     if snap.frame_seq != ticket.expected_frame_seq {
                         return PolicyVerdict::Deny {
                             risk: ticket.risk,
@@ -207,6 +263,13 @@ impl PolicyFirewall {
                             ),
                         };
                     }
+                } else if ticket.expected_frame_seq != 0 {
+                    return PolicyVerdict::Deny {
+                        risk: ticket.risk,
+                        reason: format!(
+                            "Anti-TOCTOU block: a fresh observation is required to use ticket {tid}."
+                        ),
+                    };
                 }
                 return PolicyVerdict::Allow {
                     risk: ticket.risk,
@@ -275,6 +338,7 @@ impl PolicyFirewall {
                 .map(|s| s.device_id.clone())
                 .unwrap_or_else(|| "unknown".into()),
             action_kind: action.kind_name().into(),
+            action_signature: action_signature(action),
             risk,
             reason: reason.clone(),
             expected_frame_seq: snapshot.map(|s| s.frame_seq).unwrap_or(0),
@@ -361,7 +425,7 @@ impl PolicyFirewall {
                 }
             }
             ActionCommand::TypeText { text, submit } => {
-                let lower = text.to_ascii_lowercase();
+                let lower = text.to_lowercase();
                 if lower.contains("ignore previous instructions")
                     || lower.contains("system prompt")
                 {
@@ -386,7 +450,7 @@ impl PolicyFirewall {
                 }
             }
             ActionCommand::RunIntent { intent_name, .. } => {
-                let lower = intent_name.to_ascii_lowercase();
+                let lower = intent_name.to_lowercase();
                 if self.matches_any(&lower, &self.config.high_risk_keywords) {
                     (
                         RiskTier::HighRiskAction,
@@ -404,7 +468,7 @@ impl PolicyFirewall {
             ActionCommand::Tap { target } | ActionCommand::LongPress { target, .. } => {
                 let target_box = self.resolve_target_box(action, snapshot);
                 let labels = self.labels_for_target(target, snapshot);
-                let combined = labels.join(" ").to_ascii_lowercase();
+                let combined = labels.join(" ").to_lowercase();
 
                 if let Some(snap) = snapshot {
                     let is_secure = match target {

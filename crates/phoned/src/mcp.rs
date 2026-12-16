@@ -1,11 +1,13 @@
 //! Multi-transport DaemonController + Model Context Protocol (MCP 2025-06-18) router.
 
+use std::collections::BTreeMap;
 use std::io::{self, BufRead, Write};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use phonecore::json::{self, JsonValue};
 use phonecore::policy::{PolicyConfig, PolicyFirewall, PolicyVerdict};
-use phonecore::schema::{ActionCommand, ActionTarget, HardwareButton, RiskTier, ScreenSnapshot, VezirEnvelope};
+use phonecore::schema::{ActionCommand, ActionTarget, HardwareButton, RiskTier, ScreenSnapshot, UiElement, VezirEnvelope};
 use phonecore::transport::{DeviceDescriptor, DeviceTransport, FrameSlot};
 
 use crate::transports::{
@@ -49,10 +51,26 @@ pub struct DaemonController {
     active: Mutex<ActiveTransportKind>,
     firewall: Mutex<PolicyFirewall>,
     frame_slot: FrameSlot,
+    recipes_path: PathBuf,
+}
+
+fn default_recipes_path() -> PathBuf {
+    if let Ok(explicit) = std::env::var("VZRMCP_RECIPES_PATH") {
+        if !explicit.trim().is_empty() {
+            return PathBuf::from(explicit);
+        }
+    }
+    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+    PathBuf::from(home)
+        .join("Library/Application Support/vzrmcp/recipes.json")
 }
 
 impl DaemonController {
     pub fn new(initial: Option<ActiveTransportKind>) -> Self {
+        Self::with_recipes_path(initial, default_recipes_path())
+    }
+
+    pub fn with_recipes_path(initial: Option<ActiveTransportKind>, recipes_path: PathBuf) -> Self {
         let mirror = ContinuityMirrorTransport::new();
         let simctl = SimCtlTransport::new();
         let coredevice = CoreDeviceTransport::new();
@@ -79,6 +97,7 @@ impl DaemonController {
             active: Mutex::new(chosen),
             firewall: Mutex::new(PolicyFirewall::new(PolicyConfig::default())),
             frame_slot: FrameSlot::new(),
+            recipes_path,
         }
     }
 
@@ -114,6 +133,38 @@ impl DaemonController {
                 ),
             ])
         }
+    }
+
+    /// Picks a specific device (UDID or name) among connected phones/simulators.
+    pub fn select_device(&self, query: &str) -> JsonValue {
+        if let Some(found) = self.coredevice.select_device(query) {
+            *self.active.lock().unwrap() = ActiveTransportKind::CoreDevice;
+            return JsonValue::object(vec![
+                ("ok", JsonValue::Bool(true)),
+                ("active_transport", JsonValue::String("coredevice".into())),
+                ("device", found.to_json()),
+            ]);
+        }
+        if let Some(found) = crate::transports::discover_booted_simulators()
+            .into_iter()
+            .find(|p| p.device_id.eq_ignore_ascii_case(query) || p.name.eq_ignore_ascii_case(query))
+        {
+            *self.active.lock().unwrap() = ActiveTransportKind::SimCtl;
+            return JsonValue::object(vec![
+                ("ok", JsonValue::Bool(true)),
+                ("active_transport", JsonValue::String("simctl".into())),
+                ("device", found.to_json()),
+            ]);
+        }
+        JsonValue::object(vec![
+            ("ok", JsonValue::Bool(false)),
+            (
+                "error",
+                JsonValue::String(format!(
+                    "No connected phone or booted simulator matches device '{query}'."
+                )),
+            ),
+        ])
     }
 
     pub fn devices_json(&self) -> JsonValue {
@@ -152,6 +203,15 @@ impl DaemonController {
         let snap = self.current_transport().observe().map_err(|e| e.to_string())?;
         self.frame_slot.publish(snap.clone());
         Ok(snap)
+    }
+
+    /// True when the last observed screen has a secure field or a redaction. The
+    /// raw picture of such a screen must not leave this Mac for a remote caller.
+    pub fn screen_is_secure(&self) -> bool {
+        self.frame_slot
+            .latest()
+            .map(|(_, s)| !s.redactions.is_empty() || s.elements.iter().any(|e| e.is_secure))
+            .unwrap_or(false)
     }
 
     pub fn capture_frame_jpeg(&self) -> Result<Vec<u8>, String> {
@@ -279,9 +339,22 @@ impl DaemonController {
         match name {
             "phone_list_devices" => self.devices_json(),
             "phone_select_transport" => {
-                let target = args.get("transport").and_then(|v| v.as_str()).unwrap_or("");
-                self.select_transport(target)
+                if let Some(device) = args
+                    .get("device_id")
+                    .or_else(|| args.get("device"))
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    self.select_device(device)
+                } else {
+                    let target = args.get("transport").and_then(|v| v.as_str()).unwrap_or("");
+                    self.select_transport(target)
+                }
             }
+            "phone_recipe_list" => self.recipe_list(),
+            "phone_recipe_save" => self.recipe_save(args),
+            "phone_recipe_run" => self.recipe_run(args),
+            "phone_recipe_delete" => self.recipe_delete(args),
             "phone_observe" => match self.observe() {
                 Ok(mut snap) => {
                     // Omit heavy base64 image in text MCP responses to keep LLM tokens ultra-low;
@@ -304,12 +377,761 @@ impl DaemonController {
                 self.decide_approval(tid, approve)
             }
             "phone_policy_status" => self.list_pending_approvals(),
+            "phone_task" => self.run_task(args),
             _ => JsonValue::object(vec![(
                 "error",
                 JsonValue::String(format!("Unknown tool: {name}")),
             )]),
         }
     }
+
+    /// Runs a multi-step task in one tool call. Each step is evaluated by the
+    /// Policy Firewall and executed in order; a failing or paused step stops the
+    /// plan. `tap_text` and `type_text` with `into` take a fresh observation so
+    /// the model does not have to spend extra round trips resolving refs.
+    fn cleanup_name(name: &str) -> String {
+        name.trim().to_lowercase()
+    }
+
+    fn load_recipes(&self) -> BTreeMap<String, JsonValue> {
+        let raw = std::fs::read_to_string(&self.recipes_path)
+            .or_else(|_| {
+                // One-time fallback to the pre-rename Application Support folder.
+                let legacy = self
+                    .recipes_path
+                    .parent()
+                    .and_then(|p| p.parent())
+                    .map(|support| support.join("PhoneLoom").join("recipes.json"));
+                match legacy {
+                    Some(path) => std::fs::read_to_string(path),
+                    None => Err(std::io::Error::new(std::io::ErrorKind::NotFound, "no legacy recipes")),
+                }
+            })
+            .ok();
+        raw.and_then(|text| json::parse(&text).ok())
+            .and_then(|v| v.as_object().cloned())
+            .unwrap_or_default()
+    }
+
+    fn store_recipes(&self, recipes: &BTreeMap<String, JsonValue>) -> Result<(), String> {
+        if let Some(dir) = self.recipes_path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| format!("Could not create recipe folder: {e}"))?;
+        }
+        let tmp = self.recipes_path.with_extension("json.tmp");
+        let body = JsonValue::Object(recipes.clone()).to_json_string();
+        std::fs::write(&tmp, body).map_err(|e| format!("Could not write recipes: {e}"))?;
+        std::fs::rename(&tmp, &self.recipes_path)
+            .map_err(|e| format!("Could not save recipes: {e}"))
+    }
+
+    pub fn recipe_list(&self) -> JsonValue {
+        let recipes = self.load_recipes();
+        let list: Vec<JsonValue> = recipes
+            .iter()
+            .map(|(key, value)| {
+                let name = value.get("name").and_then(|v| v.as_str()).unwrap_or(key);
+                let description = value.get("description").and_then(|v| v.as_str()).unwrap_or("");
+                let steps = value
+                    .get("steps")
+                    .and_then(|v| v.as_array())
+                    .map(|s| s.len())
+                    .unwrap_or(0);
+                JsonValue::object(vec![
+                    ("key", JsonValue::String(key.clone())),
+                    ("name", JsonValue::String(name.to_string())),
+                    ("description", JsonValue::String(description.to_string())),
+                    ("steps", JsonValue::Number(steps as f64)),
+                ])
+            })
+            .collect();
+        JsonValue::object(vec![
+            ("ok", JsonValue::Bool(true)),
+            ("recipes", JsonValue::Array(list)),
+        ])
+    }
+
+    pub fn recipe_save(&self, args: &JsonValue) -> JsonValue {
+        let raw_name = args.get("name").and_then(|v| v.as_str()).unwrap_or("").trim();
+        let key = Self::cleanup_name(raw_name);
+        if key.is_empty() || key.chars().count() > 80 {
+            return JsonValue::object(vec![
+                ("ok", JsonValue::Bool(false)),
+                ("error", JsonValue::String("Name a recipe with 1-80 characters.".into())),
+            ]);
+        }
+        let steps: Vec<JsonValue> = match args.get("steps").and_then(|v| v.as_array()) {
+            Some(s) if !s.is_empty() && s.len() <= 20 => s.to_vec(),
+            _ => {
+                return JsonValue::object(vec![
+                    ("ok", JsonValue::Bool(false)),
+                    ("error", JsonValue::String("A recipe needs 1-20 steps.".into())),
+                ])
+            }
+        };
+        let description = args
+            .get("description")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .chars()
+            .take(200)
+            .collect::<String>();
+        let mut recipes = self.load_recipes();
+        if recipes.len() >= 50 && !recipes.contains_key(&key) {
+            return JsonValue::object(vec![
+                ("ok", JsonValue::Bool(false)),
+                ("error", JsonValue::String("Recipe limit reached (50). Delete one first.".into())),
+            ]);
+        }
+        recipes.insert(
+            key.clone(),
+            JsonValue::object(vec![
+                ("name", JsonValue::String(raw_name.to_string())),
+                ("description", JsonValue::String(description)),
+                ("steps", JsonValue::Array(steps.clone())),
+            ]),
+        );
+        match self.store_recipes(&recipes) {
+            Ok(()) => JsonValue::object(vec![
+                ("ok", JsonValue::Bool(true)),
+                ("key", JsonValue::String(key)),
+                ("name", JsonValue::String(raw_name.to_string())),
+                ("steps", JsonValue::Number(steps.len() as f64)),
+            ]),
+            Err(e) => JsonValue::object(vec![
+                ("ok", JsonValue::Bool(false)),
+                ("error", JsonValue::String(e)),
+            ]),
+        }
+    }
+
+    pub fn recipe_run(&self, args: &JsonValue) -> JsonValue {
+        let raw_name = args
+            .get("name")
+            .or_else(|| args.get("recipe"))
+            .or_else(|| args.get("key"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let key = Self::cleanup_name(raw_name);
+        let recipes = self.load_recipes();
+        let Some(saved) = recipes.get(&key) else {
+            return JsonValue::object(vec![
+                ("ok", JsonValue::Bool(false)),
+                ("error", JsonValue::String(format!("No recipe named '{raw_name}'. Use phone_recipe_list."))),
+            ]);
+        };
+        let Some(steps) = saved.get("steps").cloned() else {
+            return JsonValue::object(vec![
+                ("ok", JsonValue::Bool(false)),
+                ("error", JsonValue::String("Saved recipe has no steps.".into())),
+            ]);
+        };
+        let mut task_entries = vec![("steps", steps)];
+        if let Some(ticket) = args.get("approval_ticket_id").and_then(|v| v.as_str()) {
+            task_entries.push(("approval_ticket_id", JsonValue::String(ticket.to_string())));
+        }
+        let mut result = self.run_task(&JsonValue::object(task_entries));
+        if let JsonValue::Object(map) = &mut result {
+            map.insert("recipe".into(), JsonValue::String(key));
+        }
+        result
+    }
+
+    pub fn recipe_delete(&self, args: &JsonValue) -> JsonValue {
+        let raw_name = args
+            .get("name")
+            .or_else(|| args.get("recipe"))
+            .or_else(|| args.get("key"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let key = Self::cleanup_name(raw_name);
+        let mut recipes = self.load_recipes();
+        if recipes.remove(&key).is_none() {
+            return JsonValue::object(vec![
+                ("ok", JsonValue::Bool(false)),
+                ("error", JsonValue::String(format!("No recipe named '{raw_name}'."))),
+            ]);
+        }
+        match self.store_recipes(&recipes) {
+            Ok(()) => JsonValue::object(vec![
+                ("ok", JsonValue::Bool(true)),
+                ("deleted", JsonValue::String(key)),
+            ]),
+            Err(e) => JsonValue::object(vec![
+                ("ok", JsonValue::Bool(false)),
+                ("error", JsonValue::String(e)),
+            ]),
+        }
+    }
+
+    pub fn run_task(&self, args: &JsonValue) -> JsonValue {
+        let steps: &[JsonValue] = match args.get("steps").and_then(|v| v.as_array()) {
+            Some(s) if !s.is_empty() => s,
+            _ => {
+                return JsonValue::object(vec![(
+                    "error",
+                    JsonValue::String("Missing non-empty 'steps' array.".into()),
+                )])
+            }
+        };
+        if steps.len() > 20 {
+            return JsonValue::object(vec![(
+                "error",
+                JsonValue::String("Too many steps (maximum 20).".into()),
+            )]);
+        }
+
+        let global_ticket = args.get("approval_ticket_id").and_then(|v| v.as_str());
+        let is_demo = self.active_kind() == ActiveTransportKind::VirtualDemo;
+        let mut step_results: Vec<JsonValue> = Vec::new();
+        let mut ok = true;
+        let mut completed = 0usize;
+
+        for (idx, step) in steps.iter().enumerate() {
+            let name = step.get("action").and_then(|v| v.as_str()).unwrap_or("");
+            let ticket = step
+                .get("approval_ticket_id")
+                .and_then(|v| v.as_str())
+                .or(global_ticket);
+            let mut entry: Vec<(&str, JsonValue)> = vec![
+                ("index", JsonValue::Number(idx as f64)),
+                ("action", JsonValue::String(name.to_string())),
+            ];
+
+            if name == "observe" {
+                match self.observe() {
+                    Ok(snap) => {
+                        entry.push(("ok", JsonValue::Bool(true)));
+                        entry.push(("frame_seq", JsonValue::Number(snap.frame_seq as f64)));
+                        entry.push(("elements", compact_elements(&snap, 30)));
+                        completed += 1;
+                    }
+                    Err(e) => {
+                        entry.push(("ok", JsonValue::Bool(false)));
+                        entry.push(("error", JsonValue::String(e)));
+                        ok = false;
+                    }
+                }
+                step_results.push(JsonValue::object(entry));
+                if !ok {
+                    break;
+                }
+                continue;
+            }
+
+            if name == "wait" {
+                let ms = step
+                    .get("duration_ms")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(500)
+                    .min(15_000);
+                if !is_demo {
+                    std::thread::sleep(std::time::Duration::from_millis(ms));
+                }
+                entry.push(("ok", JsonValue::Bool(true)));
+                entry.push(("message", JsonValue::String(format!("Waited {ms}ms."))));
+                completed += 1;
+                step_results.push(JsonValue::object(entry));
+                continue;
+            }
+
+            if name == "wait_for_text"
+                || name == "wait_for_label"
+                || name == "assert_text"
+                || name == "assert_screen"
+            {
+                let needle = step
+                    .get("text")
+                    .or_else(|| step.get("label"))
+                    .or_else(|| step.get("contains"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let default_timeout = if name.starts_with("assert") { 1_200 } else { 6_000 };
+                let timeout_ms = step
+                    .get("timeout_ms")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(default_timeout)
+                    .min(15_000);
+                if needle.is_empty() {
+                    entry.push(("error", JsonValue::String(format!("{name} needs 'text'."))));
+                    ok = false;
+                } else {
+                    let attempts = ((timeout_ms / 700) as usize).clamp(1, 22);
+                    match self.observe_find_element(&needle, attempts, is_demo) {
+                        Ok((_, Some(el))) => {
+                            entry.push(("ok", JsonValue::Bool(true)));
+                            entry.push((
+                                "target",
+                                JsonValue::String(format!("{} [{}]", el.label, el.ref_id)),
+                            ));
+                            completed += 1;
+                        }
+                        Ok((_, None)) => {
+                            entry.push(("ok", JsonValue::Bool(false)));
+                            entry.push((
+                                "error",
+                                JsonValue::String(format!(
+                                    "Text '{needle}' did not appear within {timeout_ms}ms."
+                                )),
+                            ));
+                            ok = false;
+                        }
+                        Err(e) => {
+                            entry.push(("ok", JsonValue::Bool(false)));
+                            entry.push(("error", JsonValue::String(e)));
+                            ok = false;
+                        }
+                    }
+                }
+                step_results.push(JsonValue::object(entry));
+                if !ok {
+                    break;
+                }
+                continue;
+            }
+
+            if name == "scroll_to_text" {
+                let needle = step
+                    .get("text")
+                    .or_else(|| step.get("label"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let direction = step
+                    .get("direction")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("down")
+                    .to_ascii_lowercase();
+                let max_scrolls = step
+                    .get("max_scrolls")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(3)
+                    .min(8) as usize;
+                if needle.is_empty() {
+                    entry.push(("error", JsonValue::String("scroll_to_text needs 'text'.".into())));
+                    ok = false;
+                } else {
+                    let mut found = false;
+                    let mut scrolls = 0usize;
+                    for attempt in 0..=max_scrolls {
+                        match self.observe_find_element(&needle, 1, is_demo) {
+                            Ok((_, Some(el))) => {
+                                entry.push((
+                                    "target",
+                                    JsonValue::String(format!("{} [{}]", el.label, el.ref_id)),
+                                ));
+                                found = true;
+                                break;
+                            }
+                            Ok((_, None)) => {
+                                if attempt == max_scrolls {
+                                    break;
+                                }
+                                let swipe_args = JsonValue::object(vec![
+                                    ("direction", JsonValue::String(direction.clone())),
+                                    ("amount", JsonValue::Number(450.0)),
+                                    ("duration_ms", JsonValue::Number(280.0)),
+                                ]);
+                                let cmd = make_swipe_command("scroll", &swipe_args);
+                                let res = self.act(cmd.clone(), None);
+                                let executed = res
+                                    .get("executed")
+                                    .and_then(|v| v.as_bool())
+                                    .unwrap_or(false);
+                                scrolls += 1;
+                                if !executed {
+                                    record_act(&mut entry, &res, &mut ok, &mut completed);
+                                    break;
+                                }
+                                settle_for_action(&cmd, is_demo);
+                            }
+                            Err(e) => {
+                                entry.push(("error", JsonValue::String(e)));
+                                ok = false;
+                                break;
+                            }
+                        }
+                    }
+                    if found {
+                        entry.push(("ok", JsonValue::Bool(true)));
+                        entry.push(("scrolls", JsonValue::Number(scrolls as f64)));
+                        completed += 1;
+                    } else if ok {
+                        entry.push(("ok", JsonValue::Bool(false)));
+                        entry.push((
+                            "error",
+                            JsonValue::String(format!(
+                                "Text '{needle}' not found after {scrolls} scroll(s)."
+                            )),
+                        ));
+                        ok = false;
+                    }
+                }
+                step_results.push(JsonValue::object(entry));
+                if !ok {
+                    break;
+                }
+                continue;
+            }
+
+            if name == "tap_text" || name == "tap_label" {
+                let needle = step
+                    .get("text")
+                    .or_else(|| step.get("label"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                if needle.is_empty() {
+                    entry.push(("error", JsonValue::String("tap_text needs 'text'.".into())));
+                    ok = false;
+                } else {
+                    match self.observe_find_element(&needle, if is_demo { 1 } else { 3 }, is_demo) {
+                        Ok((_, Some(el))) => {
+                            entry.push((
+                                "target",
+                                JsonValue::String(format!("{} [{}]", el.label, el.ref_id)),
+                            ));
+                            let cmd = ActionCommand::Tap {
+                                target: ActionTarget::Ref(el.ref_id.clone()),
+                            };
+                            let res = self.act(cmd.clone(), ticket);
+                            record_act(&mut entry, &res, &mut ok, &mut completed);
+                            if ok {
+                                settle_for_action(&cmd, is_demo);
+                            }
+                        }
+                        Ok((_, None)) => {
+                            entry.push((
+                                "error",
+                                JsonValue::String(format!(
+                                    "No visible element contains '{}'.",
+                                    needle
+                                )),
+                            ));
+                            ok = false;
+                        }
+                        Err(e) => {
+                            entry.push(("error", JsonValue::String(e)));
+                            ok = false;
+                        }
+                    }
+                }
+                step_results.push(JsonValue::object(entry));
+                if !ok {
+                    break;
+                }
+                continue;
+            }
+
+            if name == "type_text" || name == "type" {
+                if let Some(into) = step
+                    .get("into")
+                    .or_else(|| step.get("field"))
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                {
+                    let type_cmd = match parse_action_command(step) {
+                        Ok(cmd) => cmd,
+                        Err(e) => {
+                            entry.push(("error", JsonValue::String(e)));
+                            step_results.push(JsonValue::object(entry));
+                            ok = false;
+                            break;
+                        }
+                    };
+                    match self.observe_find_element(&into, if is_demo { 1 } else { 3 }, is_demo) {
+                        Ok((_, Some(el))) => {
+                            entry.push((
+                                "into",
+                                JsonValue::String(format!("{} [{}]", el.label, el.ref_id)),
+                            ));
+                            let tap_cmd = ActionCommand::Tap {
+                                target: ActionTarget::Ref(el.ref_id.clone()),
+                            };
+                            let tap_res = self.act(tap_cmd.clone(), ticket);
+                            let tapped = tap_res
+                                .get("executed")
+                                .and_then(|v| v.as_bool())
+                                .unwrap_or(false);
+                            if !tapped {
+                                record_act(&mut entry, &tap_res, &mut ok, &mut completed);
+                            } else {
+                                settle_for_action(&tap_cmd, is_demo);
+                                // A ticket approved for the tap cannot authorize typing;
+                                // evaluate the type action on its own (self-allows when low risk).
+                                let res = self.act(type_cmd.clone(), None);
+                                record_act(&mut entry, &res, &mut ok, &mut completed);
+                                if ok {
+                                    settle_for_action(&type_cmd, is_demo);
+                                }
+                            }
+                        }
+                        Ok((_, None)) => {
+                            entry.push((
+                                "error",
+                                JsonValue::String(format!(
+                                    "No visible element contains '{}'.",
+                                    into
+                                )),
+                            ));
+                            ok = false;
+                        }
+                        Err(e) => {
+                            entry.push(("error", JsonValue::String(e)));
+                            ok = false;
+                        }
+                    }
+                    step_results.push(JsonValue::object(entry));
+                    if !ok {
+                        break;
+                    }
+                    continue;
+                }
+            }
+
+            match parse_action_command(step) {
+                Ok(cmd) => {
+                    let res = self.act(cmd.clone(), ticket);
+                    record_act(&mut entry, &res, &mut ok, &mut completed);
+                    if ok {
+                        settle_for_action(&cmd, is_demo);
+                    }
+                }
+                Err(e) => {
+                    entry.push(("error", JsonValue::String(e)));
+                    ok = false;
+                }
+            }
+            step_results.push(JsonValue::object(entry));
+            if !ok {
+                break;
+            }
+        }
+
+        let final_snapshot = match self.observe() {
+            Ok(snap) => JsonValue::object(vec![
+                ("frame_seq", JsonValue::Number(snap.frame_seq as f64)),
+                ("screen_hash", JsonValue::String(snap.screen_hash.clone())),
+                ("elements", compact_elements(&snap, 40)),
+                (
+                    "redactions",
+                    JsonValue::Array(snap.redactions.iter().map(|r| r.to_json()).collect()),
+                ),
+            ]),
+            Err(e) => JsonValue::object(vec![("error", JsonValue::String(e))]),
+        };
+
+        JsonValue::object(vec![
+            ("ok", JsonValue::Bool(ok)),
+            ("completed", JsonValue::Number(completed as f64)),
+            ("total", JsonValue::Number(steps.len() as f64)),
+            ("steps", JsonValue::Array(step_results)),
+            ("final", final_snapshot),
+        ])
+    }
+
+    fn observe_find_element(
+        &self,
+        needle: &str,
+        attempts: usize,
+        is_demo: bool,
+    ) -> Result<(ScreenSnapshot, Option<UiElement>), String> {
+        let attempts = attempts.max(1);
+        let mut last: Option<ScreenSnapshot> = None;
+        for attempt in 0..attempts {
+            let snap = self.observe()?;
+            let found = find_label_element(&snap, needle).cloned();
+            if let Some(el) = found {
+                return Ok((snap, Some(el)));
+            }
+            last = Some(snap);
+            if attempt + 1 < attempts && !is_demo {
+                std::thread::sleep(std::time::Duration::from_millis(700));
+            }
+        }
+        Ok((last.expect("at least one observation"), None))
+    }
+}
+
+fn record_act(
+    entry: &mut Vec<(&str, JsonValue)>,
+    res: &JsonValue,
+    ok: &mut bool,
+    completed: &mut usize,
+) {
+    let executed = res.get("executed").and_then(|v| v.as_bool()).unwrap_or(false);
+    entry.push(("executed", JsonValue::Bool(executed)));
+    if let Some(v) = res.get("verdict") {
+        entry.push(("verdict", v.clone()));
+    }
+    if let Some(o) = res.get("outcome") {
+        entry.push(("outcome", o.clone()));
+    }
+    if let Some(e) = res.get("error") {
+        entry.push(("error", e.clone()));
+    }
+    if executed {
+        *completed += 1;
+    } else {
+        *ok = false;
+    }
+}
+
+fn settle_for_action(cmd: &ActionCommand, is_demo: bool) {
+    if is_demo {
+        return;
+    }
+    let ms = match cmd {
+        ActionCommand::LaunchApp { .. } | ActionCommand::OpenUrl { .. } => 1200,
+        ActionCommand::Tap { .. } | ActionCommand::LongPress { .. } => 350,
+        ActionCommand::TypeText { submit, .. } => {
+            if *submit {
+                650
+            } else {
+                200
+            }
+        }
+        ActionCommand::PressButton { .. } => 500,
+        ActionCommand::Swipe { .. } => 350,
+        _ => 0,
+    };
+    if ms > 0 {
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+    }
+}
+
+fn compact_elements(snap: &ScreenSnapshot, limit: usize) -> JsonValue {
+    JsonValue::Array(
+        snap.elements
+            .iter()
+            .take(limit)
+            .map(|e| {
+                let mut entries = vec![
+                    ("ref", JsonValue::String(e.ref_id.clone())),
+                    ("role", JsonValue::String(e.role.clone())),
+                    ("label", JsonValue::String(e.label.clone())),
+                    ("box", e.bounds.to_json()),
+                    ("enabled", JsonValue::Bool(e.enabled)),
+                ];
+                if e.is_secure {
+                    entries.push(("is_secure", JsonValue::Bool(true)));
+                }
+                JsonValue::object(entries)
+            })
+            .collect(),
+    )
+}
+
+/// Picks the best enabled element whose label contains `needle`: exact match first,
+/// then the shortest label containing it.
+fn find_label_element<'a>(snap: &'a ScreenSnapshot, needle: &str) -> Option<&'a UiElement> {
+    let n = needle.trim().to_lowercase();
+    if n.is_empty() {
+        return None;
+    }
+    let mut best: Option<&UiElement> = None;
+    for el in &snap.elements {
+        if !el.enabled || el.label.is_empty() {
+            continue;
+        }
+        let label = el.label.to_lowercase();
+        if !label.contains(&n) {
+            continue;
+        }
+        let exact = label == n;
+        best = match best {
+            None => Some(el),
+            Some(prev) => {
+                let prev_label = prev.label.to_lowercase();
+                let prev_exact = prev_label == n;
+                if (exact && !prev_exact)
+                    || (exact == prev_exact && el.label.len() < prev.label.len())
+                {
+                    Some(el)
+                } else {
+                    Some(prev)
+                }
+            }
+        };
+    }
+    best
+}
+
+fn axis_swipe(direction: &str, amount: u16) -> (u16, u16, u16, u16) {
+    let half = amount.clamp(100, 950) / 2;
+    let c = 500u16;
+    match direction {
+        "down" => (c, c.saturating_sub(half), c, c.saturating_add(half)),
+        "left" => (c.saturating_add(half), c, c.saturating_sub(half), c),
+        "right" => (c.saturating_sub(half), c, c.saturating_add(half), c),
+        _ => (c, c.saturating_add(half), c, c.saturating_sub(half)),
+    }
+}
+
+/// Builds a Swipe from either explicit coordinates or a direction + amount
+/// (amount is a percentage of the screen, 0..1000). `scroll` uses page-scroll
+/// semantics: direction "down" reveals lower content (finger moves up).
+fn make_swipe_command(action: &str, args: &JsonValue) -> ActionCommand {
+    let duration_ms = args
+        .get("duration_ms")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(300)
+        .min(5000) as u32;
+    let has_explicit = ["from_x", "from_y", "to_x", "to_y"]
+        .iter()
+        .any(|k| args.get(k).is_some());
+    if has_explicit {
+        return ActionCommand::Swipe {
+            from_x: args.get("from_x").and_then(|v| v.as_u64()).unwrap_or(500) as u16,
+            from_y: args.get("from_y").and_then(|v| v.as_u64()).unwrap_or(750) as u16,
+            to_x: args.get("to_x").and_then(|v| v.as_u64()).unwrap_or(500) as u16,
+            to_y: args.get("to_y").and_then(|v| v.as_u64()).unwrap_or(250) as u16,
+            duration_ms,
+        };
+    }
+    let amount = args
+        .get("amount")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(500)
+        .min(1000) as u16;
+    let raw_dir = args
+        .get("direction")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_lowercase());
+    let finger_dir = match action {
+        "scroll" => match raw_dir.as_deref() {
+            Some("up") => "down",
+            Some("left") => "right",
+            Some("right") => "left",
+            _ => "up",
+        },
+        "scroll_down" => "up",
+        "scroll_up" => "down",
+        "scroll_left" => "right",
+        "scroll_right" => "left",
+        _ => raw_dir.as_deref().unwrap_or("up"),
+    };
+    let (from_x, from_y, to_x, to_y) = axis_swipe(finger_dir, amount);
+    ActionCommand::Swipe {
+        from_x,
+        from_y,
+        to_x,
+        to_y,
+        duration_ms,
+    }
+}
+
+fn parse_target(args: &JsonValue) -> Result<ActionTarget, String> {
+    if let Some(r) = args.get("ref").and_then(|v| v.as_str()) {
+        return Ok(ActionTarget::Ref(r.to_string()));
+    }
+    let x = args.get("x").and_then(|v| v.as_u64()).ok_or("Missing x or ref")? as u16;
+    let y = args.get("y").and_then(|v| v.as_u64()).ok_or("Missing y or ref")? as u16;
+    Ok(ActionTarget::Point { x, y })
 }
 
 pub fn parse_action_command(args: &JsonValue) -> Result<ActionCommand, String> {
@@ -333,21 +1155,23 @@ pub fn parse_action_command(args: &JsonValue) -> Result<ActionCommand, String> {
                 })
             }
         }
-        "swipe" => Ok(ActionCommand::Swipe {
-            from_x: args.get("from_x").and_then(|v| v.as_u64()).unwrap_or(500) as u16,
-            from_y: args.get("from_y").and_then(|v| v.as_u64()).unwrap_or(750) as u16,
-            to_x: args.get("to_x").and_then(|v| v.as_u64()).unwrap_or(500) as u16,
-            to_y: args.get("to_y").and_then(|v| v.as_u64()).unwrap_or(250) as u16,
-            duration_ms: args.get("duration_ms").and_then(|v| v.as_u64()).unwrap_or(250) as u32,
-        }),
-        "type_text" => Ok(ActionCommand::TypeText {
+        "swipe" | "scroll" | "scroll_down" | "scroll_up" | "scroll_left" | "scroll_right" => {
+            Ok(make_swipe_command(action, args))
+        }
+        "type" | "type_text" => Ok(ActionCommand::TypeText {
             text: args
                 .get("text")
+                .or_else(|| args.get("value"))
                 .and_then(|v| v.as_str())
                 .ok_or("Missing 'text'")?
                 .to_string(),
             submit: args.get("submit").and_then(|v| v.as_bool()).unwrap_or(false),
         }),
+        "long_press" | "longpress" => {
+            let duration_ms = args.get("duration_ms").and_then(|v| v.as_u64()).unwrap_or(650) as u32;
+            let target = parse_target(args)?;
+            Ok(ActionCommand::LongPress { target, duration_ms })
+        }
         "press_button" => {
             let b = args
                 .get("button")
@@ -472,6 +1296,9 @@ pub fn mcp_tool_definitions() -> JsonValue {
                         "required",
                         JsonValue::Array(req.into_iter().map(|r| JsonValue::String(r.into())).collect()),
                     ),
+                    // Matches JSON Schema's default and lets agents send extra hints
+                    // instead of having the whole call rejected by strict clients.
+                    ("additionalProperties", JsonValue::Bool(true)),
                 ]),
             ),
         ])
@@ -489,11 +1316,14 @@ pub fn mcp_tool_definitions() -> JsonValue {
             ),
             tool(
                 "phone_select_transport",
-                "Switch the active live device transport: macos_continuity_mirror, simctl, coredevice, or virtual_demo.",
+                "Switch the active live device transport (macos_continuity_mirror, simctl, coredevice, virtual_demo), or pass device_id with a connected phone's UDID/name from phone_list_devices to pick that specific device.",
                 false,
                 false,
-                vec![("transport", prop("string", "Target driver: macos_continuity_mirror, simctl, coredevice, or virtual_demo"))],
-                vec!["transport"],
+                vec![
+                    ("transport", prop("string", "Target driver: macos_continuity_mirror, simctl, coredevice, or virtual_demo")),
+                    ("device_id", prop("string", "UDID or name of a connected phone / booted simulator (e.g. xoxo7); overrides transport")),
+                ],
+                vec![],
             ),
             tool(
                 "phone_observe",
@@ -505,11 +1335,11 @@ pub fn mcp_tool_definitions() -> JsonValue {
             ),
             tool(
                 "phone_act",
-                "Execute a phone action (open_url, launch_app, tap, swipe, type_text, press_button) gated by PhoneLoom's Policy Firewall.",
+                "Execute ONE phone action (open_url, launch_app, tap, long_press, swipe, scroll, type_text, press_button, wait) gated by vzrmcp's Policy Firewall. For a request with more than one action (e.g. open an app/site AND type or scroll), call phone_task once instead of making several phone_act calls.",
                 false,
                 false,
                 vec![
-                    ("action", prop("string", "Action kind: open_url, launch_app, tap, swipe, type_text, press_button, wait")),
+                    ("action", prop("string", "Action kind: open_url, launch_app, tap, long_press, swipe, scroll, type_text, press_button, wait")),
                     ("url", prop("string", "Web URL to open directly in Safari (for open_url, e.g. https://mesut.uk)")),
                     ("app", prop("string", "Friendly app name (for launch_app, e.g. safari, notes, maps, calculator, vezir)")),
                     ("bundle_id", prop("string", "Optional exact bundle ID (e.g. com.apple.mobilesafari)")),
@@ -517,10 +1347,110 @@ pub fn mcp_tool_definitions() -> JsonValue {
                     ("x", prop("integer", "Normalized X coordinate 0..1000")),
                     ("y", prop("integer", "Normalized Y coordinate 0..1000")),
                     ("text", prop("string", "Text to type for type_text")),
+                    ("submit", prop("boolean", "For type_text: press Return after typing")),
+                    ("from_x", prop("integer", "Swipe start X 0..1000 (optional; defaults to centered gesture)")),
+                    ("from_y", prop("integer", "Swipe start Y 0..1000")),
+                    ("to_x", prop("integer", "Swipe end X 0..1000")),
+                    ("to_y", prop("integer", "Swipe end Y 0..1000")),
+                    ("direction", prop("string", "For swipe: finger direction up/down/left/right. For scroll: page direction down (default) / up / left / right")),
+                    ("amount", prop("integer", "Swipe/scroll travel as a share of the screen, 0..1000 (default 500)")),
+                    ("duration_ms", prop("integer", "Gesture or wait duration in milliseconds")),
                     ("button", prop("string", "Hardware button: home, lock, volume_up, volume_down, action, siri")),
                     ("approval_ticket_id", prop("string", "One-time ticket ID approved by a human for high-risk actions")),
                 ],
                 vec!["action"],
+            ),
+            tool(
+                "phone_task",
+                "PREFERRED for any multi-step phone request: run a whole sequence of actions in ONE call (open an app or URL, wait, tap a visible label, type into a field, scroll, press a button). Steps run in order on the phone with a fresh screen observation between them; returns each step's result and the final visible elements. Example: steps=[{\"action\":\"launch_app\",\"app\":\"maps\"},{\"action\":\"wait\",\"duration_ms\":2500},{\"action\":\"type_text\",\"text\":\"coffee\",\"into\":\"Search\"}] or [{\"action\":\"open_url\",\"url\":\"https://thevamp.app\"},{\"action\":\"wait\",\"duration_ms\":3000},{\"action\":\"scroll\",\"direction\":\"down\",\"amount\":400}].",
+                false,
+                false,
+                vec![
+                    (
+                        "steps",
+                        JsonValue::object(vec![
+                            ("type", JsonValue::String("array".into())),
+                            (
+                                "description",
+                                JsonValue::String("Ordered steps. Each object needs an 'action': open_url (url), launch_app (app or bundle_id), wait (duration_ms), tap (ref or x/y), tap_text (text = visible label substring), long_press (ref or x/y, duration_ms), type_text (text, optional submit, optional into = visible label of the field to tap first), swipe (direction or from_x/from_y/to_x/to_y, amount, duration_ms), scroll (direction down/up/left/right, amount), press_button (button), observe, wait_for_text (text, timeout_ms), assert_text (text, timeout_ms), scroll_to_text (text, direction down/up, max_scrolls).".into()),
+                            ),
+                            (
+                                "items",
+                                JsonValue::object(vec![
+                                    ("type", JsonValue::String("object".into())),
+                                    (
+                                        "properties",
+                                        JsonValue::object(vec![
+                                            ("action", prop("string", "Step action name")),
+                                            ("url", prop("string", "URL for open_url")),
+                                            ("app", prop("string", "Friendly app name for launch_app (safari, maps, notes, ...)")),
+                                            ("bundle_id", prop("string", "Exact bundle ID for launch_app")),
+                                            ("ref", prop("string", "Element ref from a previous observe step")),
+                                            ("text", prop("string", "Text to type, or label substring for tap_text")),
+                                            ("into", prop("string", "For type_text: visible label of the field to focus first")),
+                                            ("x", prop("integer", "Normalized X 0..1000")),
+                                            ("y", prop("integer", "Normalized Y 0..1000")),
+                                            ("direction", prop("string", "Swipe/scroll direction")),
+                                            ("amount", prop("integer", "Swipe/scroll travel 0..1000")),
+                                            ("duration_ms", prop("integer", "Wait, hold or gesture duration in milliseconds")),
+                                            ("timeout_ms", prop("integer", "For wait_for_text / assert_text: how long to wait for the label, max 15000")),
+                                            ("max_scrolls", prop("integer", "For scroll_to_text: maximum swipes, default 3, max 8")),
+                                            ("submit", prop("boolean", "For type_text: press Return after typing")),
+                                            ("button", prop("string", "Hardware button: home, lock, volume_up, volume_down, action, siri")),
+                                        ]),
+                                    ),
+                                    ("required", JsonValue::Array(vec![JsonValue::String("action".into())])),
+                                    ("additionalProperties", JsonValue::Bool(true)),
+                                ]),
+                            ),
+                        ]),
+                    ),
+                    ("approval_ticket_id", prop("string", "Optional one-time ticket ID for a step that requires approval")),
+                ],
+                vec!["steps"],
+            ),
+            tool(
+                "phone_recipe_list",
+                "List saved vzrmcp task recipes (name, description, step count). Recipes replay a saved phone_task sequence without re-planning it.",
+                true,
+                false,
+                vec![],
+                vec![],
+            ),
+            tool(
+                "phone_recipe_save",
+                "Save or replace a named vzrmcp recipe: an ordered list of phone_task steps (same step schema as phone_task).",
+                false,
+                false,
+                vec![
+                    ("name", prop("string", "Recipe name (1-80 chars)")),
+                    ("description", prop("string", "Optional short description")),
+                    ("steps", JsonValue::object(vec![
+                        ("type", JsonValue::String("array".into())),
+                        ("description", JsonValue::String("1-20 phone_task steps (same schema as phone_task steps)".into())),
+                        ("items", JsonValue::object(vec![("type", JsonValue::String("object".into()))])),
+                    ])),
+                ],
+                vec!["name", "steps"],
+            ),
+            tool(
+                "phone_recipe_run",
+                "Run a saved vzrmcp recipe by name through the same Policy Firewall as phone_task.",
+                false,
+                false,
+                vec![
+                    ("name", prop("string", "Recipe name to run")),
+                    ("approval_ticket_id", prop("string", "Optional one-time ticket ID")),
+                ],
+                vec!["name"],
+            ),
+            tool(
+                "phone_recipe_delete",
+                "Delete a saved vzrmcp recipe by name.",
+                false,
+                true,
+                vec![("name", prop("string", "Recipe name to delete"))],
+                vec!["name"],
             ),
             tool(
                 "phone_approve",
@@ -555,8 +1485,8 @@ pub fn handle_mcp_jsonrpc(controller: &DaemonController, msg: &JsonValue) -> Opt
             (
                 "serverInfo",
                 JsonValue::object(vec![
-                    ("name", JsonValue::String("phoneloom-phoned".into())),
-                    ("version", JsonValue::String("0.2.0".into())),
+                    ("name", JsonValue::String("vzrmcp-phoned (phoneloom)".into())),
+                    ("version", JsonValue::String("0.4.0".into())),
                 ]),
             ),
             (

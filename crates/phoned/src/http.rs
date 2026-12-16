@@ -1,7 +1,7 @@
 //! Zero-dependency multi-threaded HTTP/1.1 server for:
 //! - Streamable HTTP MCP (`POST /mcp`, protocol 2025-06-18, compatible with Vezir Settings > Connections)
 //! - REST API & Vezir Bridge envelopes (`/api/v1/*`)
-//! - Embedded PhoneLoom Live Web Console (`/`)
+//! - Embedded vzrmcp Live Web Console (`/`)
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -23,7 +23,7 @@ pub fn serve_http(
     let addr = format!("{host}:{port}");
     let listener = TcpListener::bind(&addr)?;
     let token = Arc::new(auth_token);
-    eprintln!("PhoneLoom daemon listening on http://{addr}");
+    eprintln!("vzrmcp daemon listening on http://{addr}");
     eprintln!("  Web Console  : http://{addr}/");
     eprintln!("  Streamable MCP: http://{addr}/mcp");
     eprintln!("  Vezir Bridge : POST http://{addr}/api/v1/vezir/envelope");
@@ -40,6 +40,17 @@ pub fn serve_http(
         });
     }
     Ok(())
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
 }
 
 fn handle_connection(
@@ -83,11 +94,23 @@ fn handle_connection(
     }
     let body_str = String::from_utf8_lossy(&body);
 
-    // Optional Bearer token check for /mcp (and /api/v1/vezir/envelope) when configured.
-    if matches!(path, "/mcp" | "/api/v1/vezir/envelope") {
+    let peer = stream.peer_addr().ok().map(|a| a.ip());
+    let loopback = peer.map(|ip| ip.is_loopback()).unwrap_or(false);
+
+    // Bearer token:
+    // - always for /mcp and /api/v1/vezir/envelope (as before);
+    // - for every other /api/v1/* route when the caller is NOT this Mac
+    //   (loopback keeps the desktop app and embedded web console working).
+    let needs_auth = matches!(path, "/mcp" | "/api/v1/vezir/envelope")
+        || (path.starts_with("/api/v1/") && !loopback);
+    if needs_auth {
         if let Some(expected) = auth_token.as_ref() {
             let expected_hdr = format!("Bearer {expected}");
-            if auth_header.as_deref() != Some(expected_hdr.as_str()) {
+            let ok = auth_header
+                .as_deref()
+                .map(|got| constant_time_eq(got.as_bytes(), expected_hdr.as_bytes()))
+                .unwrap_or(false);
+            if !ok {
                 return write_json(
                     &mut stream,
                     "401 Unauthorized",
@@ -114,12 +137,12 @@ fn handle_connection(
                 ("protocol", JsonValue::String("MCP Streamable HTTP (2025-06-18)".into())),
                 ("usage", JsonValue::String("Send POST JSON-RPC 2.0 requests here, or add this URL in Vezir > Settings > Connections.".into())),
             ]),
-            Some("phoneloom-session-1"),
+            Some("vzrmcp-session-1"),
         ),
         ("POST", "/mcp") => match json::parse(&body_str) {
             Ok(msg) => match handle_mcp_jsonrpc(&ctrl, &msg) {
-                Some(resp) => write_json(&mut stream, "200 OK", &resp, Some("phoneloom-session-1")),
-                None => write_response(&mut stream, "202 Accepted", "application/json", b"", Some("phoneloom-session-1")),
+                Some(resp) => write_json(&mut stream, "200 OK", &resp, Some("vzrmcp-session-1")),
+                None => write_response(&mut stream, "202 Accepted", "application/json", b"", Some("vzrmcp-session-1")),
             },
             Err(e) => write_json(
                 &mut stream,
@@ -131,7 +154,7 @@ fn handle_connection(
         ("GET", "/api/v1/health") => {
             let payload = JsonValue::object(vec![
                 ("ok", JsonValue::Bool(true)),
-                ("service", JsonValue::String("phoneloom-phoned".into())),
+                ("service", JsonValue::String("vzrmcp-phoned".into())),
                 ("device", ctrl.descriptor().to_json()),
             ]);
             write_json(&mut stream, "200 OK", &payload, None)
@@ -139,8 +162,17 @@ fn handle_connection(
         ("GET", "/api/v1/devices") => write_json(&mut stream, "200 OK", &ctrl.devices_json(), None),
         ("POST", "/api/v1/transport/select") => match json::parse(&body_str) {
             Ok(args) => {
-                let name = args.get("transport").and_then(|v| v.as_str()).unwrap_or("");
-                write_json(&mut stream, "200 OK", &ctrl.select_transport(name), None)
+                if let Some(device) = args
+                    .get("device_id")
+                    .or_else(|| args.get("device"))
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    write_json(&mut stream, "200 OK", &ctrl.select_device(device), None)
+                } else {
+                    let name = args.get("transport").and_then(|v| v.as_str()).unwrap_or("");
+                    write_json(&mut stream, "200 OK", &ctrl.select_transport(name), None)
+                }
             }
             Err(e) => write_json(
                 &mut stream,
@@ -149,6 +181,12 @@ fn handle_connection(
                 None,
             ),
         },
+        ("GET", "/api/v1/frame.jpg") if !loopback && ctrl.screen_is_secure() => write_json(
+            &mut stream,
+            "423 Locked",
+            &JsonValue::object(vec![("error", JsonValue::String("secure screen: picture withheld".into()))]),
+            None,
+        ),
         ("GET", "/api/v1/frame.jpg") => match ctrl.capture_frame_jpeg() {
             Ok(bytes) => write_response(
                 &mut stream,
@@ -164,9 +202,16 @@ fn handle_connection(
                 None,
             ),
         },
-        ("GET", "/api/v1/stream.mjpeg") => serve_mjpeg_stream(&mut stream, &ctrl),
+        ("GET", "/api/v1/stream.mjpeg") => serve_mjpeg_stream(&mut stream, &ctrl, loopback),
         ("POST", "/api/v1/observe") => match ctrl.observe() {
-            Ok(snap) => write_json(&mut stream, "200 OK", &snap.to_json(), None),
+            Ok(mut snap) => {
+                // A remote caller never receives raw pixels of a screen that has
+                // secure fields or redactions; the redacted element list is still returned.
+                if !loopback && (!snap.redactions.is_empty() || snap.elements.iter().any(|e| e.is_secure)) {
+                    snap.screenshot_b64 = None;
+                }
+                write_json(&mut stream, "200 OK", &snap.to_json(), None)
+            }
             Err(e) => write_json(
                 &mut stream,
                 "500 Internal Server Error",
@@ -187,6 +232,15 @@ fn handle_connection(
                     ),
                 }
             }
+            Err(e) => write_json(
+                &mut stream,
+                "400 Bad Request",
+                &JsonValue::object(vec![("error", JsonValue::String(e.to_string()))]),
+                None,
+            ),
+        },
+        ("POST", "/api/v1/task") => match json::parse(&body_str) {
+            Ok(args) => write_json(&mut stream, "200 OK", &ctrl.run_task(&args), None),
             Err(e) => write_json(
                 &mut stream,
                 "400 Bad Request",
@@ -245,7 +299,16 @@ fn handle_connection(
     }
 }
 
-fn serve_mjpeg_stream(stream: &mut TcpStream, ctrl: &DaemonController) -> std::io::Result<()> {
+fn serve_mjpeg_stream(stream: &mut TcpStream, ctrl: &DaemonController, loopback: bool) -> std::io::Result<()> {
+    // A remote viewer never receives pictures of a screen with a secure field.
+    if !loopback && ctrl.screen_is_secure() {
+        return write_json(
+            stream,
+            "423 Locked",
+            &JsonValue::object(vec![("error", JsonValue::String("secure screen: picture withheld".into()))]),
+            None,
+        );
+    }
     // Verify at least one frame can be captured before sending 200 OK multipart headers.
     let first_frame = match ctrl.capture_frame_jpeg() {
         Ok(bytes) => bytes,
@@ -261,7 +324,7 @@ fn serve_mjpeg_stream(stream: &mut TcpStream, ctrl: &DaemonController) -> std::i
 
     let _ = stream.set_nodelay(true);
     let header = "HTTP/1.1 200 OK\r\n\
-Content-Type: multipart/x-mixed-replace; boundary=phoneloomframe\r\n\
+Content-Type: multipart/x-mixed-replace; boundary=vzrmcpframe\r\n\
 Cache-Control: no-store, no-cache, must-revalidate\r\n\
 Pragma: no-cache\r\n\
 Connection: close\r\n\r\n";
@@ -269,7 +332,7 @@ Connection: close\r\n\r\n";
 
     let write_frame = |s: &mut TcpStream, jpeg: &[u8]| -> std::io::Result<()> {
         let part_hdr = format!(
-            "--phoneloomframe\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\n\r\n",
+            "--vzrmcpframe\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\n\r\n",
             jpeg.len()
         );
         s.write_all(part_hdr.as_bytes())?;
@@ -289,6 +352,9 @@ Connection: close\r\n\r\n";
             ActiveTransportKind::VirtualDemo => break,
         };
         thread::sleep(std::time::Duration::from_millis(pace_ms));
+        if !loopback && ctrl.screen_is_secure() {
+            break;
+        }
 
         match ctrl.capture_frame_jpeg() {
             Ok(jpeg) => {

@@ -1,4 +1,4 @@
-# PhoneLoom
+# vzrmcp
 
 **Clean-room, local-first iPhone phone-use engine & cross-platform bridge** — zero-dependency Rust core, native macOS & Linux ON/OFF desktop apps with embedded Live Console, Streamable HTTP MCP (`2025-06-18`), deterministic 4-tier Policy Firewall, and strict App Store vs. Sideload Swift target isolation.
 
@@ -8,23 +8,27 @@
 [![MCP: 2025-06-18](https://img.shields.io/badge/MCP-Streamable%20HTTP%20%2B%20stdio-3b82f6.svg)](docs/PROTOCOL.md)
 [![Platforms: macOS | Linux | iOS](https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20iOS-34d399.svg)](#platform-support)
 
-> **New to developer tools?** Start with the plain-English, zero-jargon walkthrough: **[How to Use PhoneLoom (Step-by-Step Guide)](docs/HOW_TO_USE.md)**.
+> **New to developer tools?** Start with the plain-English, zero-jargon walkthrough: **[How to Use vzrmcp (Step-by-Step Guide)](docs/HOW_TO_USE.md)**.
 
-## Downloads (`v0.2.0`)
+## Downloads (`v0.4.0`)
 
 | Download | Platform | What's Inside |
 | :--- | :--- | :--- |
 | **[`Vezir-sideload-universal-1.0-81.ipa`](https://github.com/Mesutcydev/phoneloom/releases/download/v0.2.0/Vezir-sideload-universal-1.0-81.ipa)** | **iOS 27+ (Sideload)** | Clean universal IPA (no restricted entitlements, 1 App ID, no ExtensionKit issues) — works with AltStore, SideStore, Sideloadly, Feather & Free Apple IDs |
-| **[`PhoneLoom-Bridge-macOS-v0.4.0-Phase2.zip`](https://github.com/Mesutcydev/phoneloom/releases/download/v0.2.0/PhoneLoom-Bridge-macOS-v0.4.0-Phase2.zip)** | macOS 15+ (Apple Silicon) | Ready-to-run `PhoneLoom Bridge.app` with ON/OFF switch, live iPhone Mirroring + Simulator drivers, embedded Titanium Live Console, QR pairing & Menu Bar |
-| **[`SHA256SUMS.txt`](https://github.com/Mesutcydev/phoneloom/releases/download/v0.2.0/SHA256SUMS.txt)** | All | SHA-256 verification checksums |
+| **[`vzrmcp-macOS-v0.4.0.zip`](https://github.com/Mesutcydev/phoneloom/releases/download/v0.4.0/vzrmcp-macOS-v0.4.0.zip)** | macOS 15+ (Apple Silicon) | Ready-to-run `vzrmcp.app` (formerly PhoneLoom Bridge) — **Watchtower UI**: event feed, live phone stage, Guard approval queue, ⌘K command palette; new app icon; ON/OFF bridge, live CoreDevice + iPhone Mirroring + Simulator drivers, QR pairing & Menu Bar |
+| **[`SHA256SUMS.txt`](https://github.com/Mesutcydev/phoneloom/releases/download/v0.4.0/SHA256SUMS.txt)** | All | SHA-256 verification checksums |
 
+
+![vzrmcp macOS app — Watchtower UI](docs/screenshots/watchtower.jpg)
+
+*The macOS app now ships with the **Watchtower** UI: an event feed, live phone stage, a Guard queue that pauses sensitive agent steps for approval, and a ⌘K command palette.*
 ---
 
-## Why PhoneLoom Exists
+## Why vzrmcp Exists
 
-Most iPhone automation tools hardcode a single brittle driver, send unredacted full-resolution screenshots (including 2FA codes and passwords) to cloud LLMs on every tap, and rely on prompt instructions for safety. **PhoneLoom** is designed from scratch as a clean-room architecture addressing all five gaps:
+Most iPhone automation tools hardcode a single brittle driver, send unredacted full-resolution screenshots (including 2FA codes and passwords) to cloud LLMs on every tap, and rely on prompt instructions for safety. **vzrmcp** is designed from scratch as a clean-room architecture addressing all five gaps:
 
-| Capability | Typical Phone-Use Wrapper | PhoneLoom |
+| Capability | Typical Phone-Use Wrapper | vzrmcp |
 | :--- | :--- | :--- |
 | **Runtime Dependencies** | Python + Node + Appium + WDA + 100+ packages | **Zero-dependency pure Rust core** (`phonecore` + `phoned`) |
 | **Deployment Model** | Separate codebases for host vs. on-device | **One Rust core** compiled as host daemon **and** C-ABI iOS staticlib (`phonecore-ffi`) |
@@ -41,9 +45,9 @@ Most iPhone automation tools hardcode a single brittle driver, send unredacted f
 ```mermaid
 flowchart TB
     subgraph Clients["Desktop Apps, Vezir & AI Agents"]
-        MacApp["macOS App\nPhoneLoom Bridge.app\n(SwiftUI + WKWebView + Menu Bar)"]
-        LinuxApp["Linux App\nphoneloom-bridge\n(GTK + WebKit2GTK + systemd)"]
-        Vezir["Vezir Personal Assistant\n(Settings > Connections > PhoneLoom)"]
+        MacApp["macOS App\nvzrmcp.app\n(SwiftUI + WKWebView + Menu Bar)"]
+        LinuxApp["Linux App\nvzrmcp-bridge\n(GTK + WebKit2GTK + systemd)"]
+        Vezir["Vezir Personal Assistant\n(Settings > Connections > vzrmcp)"]
         Agents["Claude Code · Codex · Cursor\n(stdio / Streamable HTTP MCP)"]
     end
 
@@ -81,8 +85,8 @@ flowchart TB
 
 | Platform | Binary / App | Embedded Live Console | Streamable HTTP MCP | stdio MCP | Installer |
 | :--- | :--- | :---: | :---: | :---: | :--- |
-| **macOS 15–27** | `PhoneLoom Bridge.app` (SwiftUI + `WKWebView` + Menu Bar) | Yes | Yes | Yes | `./scripts/build-macos-bridge.sh` |
-| **Linux (x86_64 / arm64)** | `phoneloom-bridge` (GTK3 + `WebKit2GTK` + `.desktop` + `systemd`) | Yes | Yes | Yes | `./apps/linux-bridge/install-linux.sh` |
+| **macOS 15–27** | `vzrmcp.app` (SwiftUI + `WKWebView` + Menu Bar) | Yes | Yes | Yes | `./scripts/build-macos-bridge.sh` |
+| **Linux (x86_64 / arm64)** | `vzrmcp-bridge` (GTK3 + `WebKit2GTK` + `.desktop` + `systemd`) | Yes | Yes | Yes | `./apps/linux-bridge/install-linux.sh` |
 | **iOS (App Store Safe)** | `PhoneUseCore` + `PhoneUseReplayKit` SwiftPM libraries | Via paired bridge | Client (Vezir) | N/A | SwiftPM `apple/PhoneUseKit` |
 | **iOS (Sideload / Dev Mode)** | `PhoneUseLoopback` + `libphonecore_ffi.a` | On-device | Loopback | N/A | SwiftPM + `crates/phonecore-ffi` |
 
@@ -105,16 +109,21 @@ Every action proposed by an LLM, MCP client, or Playbook is evaluated **outside 
 
 ### 1. Build & Test the Zero-Dependency Rust Core (macOS or Linux)
 ```bash
-git clone https://github.com/Mesutcydev/phoneloom.git
-cd phoneloom
+git clone https://github.com/Mesutcydev/phoneloom.git vzrmcp
+cd vzrmcp
 cargo test --workspace
 ```
 
-### 2. macOS — Build the One-Click Desktop App (`PhoneLoom Bridge.app`)
+### 2. macOS — Build the One-Click Desktop App (`vzrmcp.app`)
 ```bash
-./scripts/build-macos-bridge.sh "$HOME/Desktop/PhoneLoom Bridge.app"
-open "$HOME/Desktop/PhoneLoom Bridge.app"
+./scripts/build-macos-bridge.sh "$HOME/Desktop/vzrmcp.app"
+open "$HOME/Desktop/vzrmcp.app"
 ```
+For a physical iPhone, CoreDevice launches/URLs/screenshots work out of the box; **touch, swipe and typing** use CoreDevice HID through `pymobiledevice3` (headless, no TCC prompt):
+```bash
+pipx install pymobiledevice3
+```
+Without it, vzrmcp falls back to an open Xcode DeviceHub or iPhone Mirroring window.
 
 ### 3. Linux — Install the Native Desktop App & Optional `systemd` Service
 ```bash
@@ -123,16 +132,16 @@ sudo apt install python3-gi gir1.2-gtk-3.0 gir1.2-webkit2-4.1
 
 ./apps/linux-bridge/install-linux.sh
 ```
-Launch **PhoneLoom Bridge** from your Applications menu / Desktop, or run headless:
+Launch **vzrmcp** from your Applications menu / Desktop, or run headless:
 ```bash
-systemctl --user enable --now phoneloom-bridge.service
+systemctl --user enable --now vzrmcp-bridge.service
 ```
 
 ### 4. Connect from Claude Code / Codex / Cursor (stdio MCP)
 ```json
 {
   "mcpServers": {
-    "phoneloom": {
+    "vzrmcp": {
       "command": "/path/to/phoned",
       "args": ["mcp"]
     }
@@ -141,9 +150,9 @@ systemctl --user enable --now phoneloom-bridge.service
 ```
 
 ### 5. Connect from Vezir on iPhone (App Store Safe!)
-1. Turn **PhoneLoom Bridge** **ON** on your Mac or Linux machine.
+1. Turn **vzrmcp** **ON** on your Mac or Linux machine.
 2. Copy the **MCP Endpoint URL** (`http://<your-ip>:7740/mcp`) and **Bearer Token** from the **Connect Vezir** tab.
-3. On iPhone, open **Vezir → Settings → Connections → Add a connection → PhoneLoom**, paste the URL and token, and tap Connect.
+3. On iPhone, open **Vezir → Settings → Connections → Add a connection → vzrmcp**, paste the URL and token, and tap Connect.
 
 ---
 
@@ -155,8 +164,8 @@ systemctl --user enable --now phoneloom-bridge.service
 | [`crates/phonecore-ffi`](crates/phonecore-ffi) | Rust + C ABI | `staticlib`/`cdylib` + `phonecore.h` for embedding in iOS/macOS Swift | Sideload/Host |
 | [`crates/phoned`](crates/phoned) | Rust (stdlib only) | Multi-transport daemon, Streamable HTTP MCP (`/mcp`), stdio MCP, REST, Vezir Envelope, embedded Web Console | Host Daemon |
 | [`apps/web-console`](apps/web-console) | HTML / CSS / JS | Sculpted Titanium iPhone viewport console, `0..1000` inspector, Policy Approval queue | Embedded |
-| [`apps/desktop-bridge`](apps/desktop-bridge) | SwiftUI + AppKit + WebKit | Native macOS `PhoneLoom Bridge.app` (ON/OFF switch, QR pairing, embedded console, Menu Bar) | macOS App |
-| [`apps/linux-bridge`](apps/linux-bridge) | Python + GTK + WebKit2GTK | Native Linux `phoneloom-bridge` app, `.desktop` launcher, SVG icon, `systemd` user unit | Linux App |
+| [`apps/desktop-bridge`](apps/desktop-bridge) | SwiftUI + AppKit + WebKit | Native macOS `vzrmcp.app` (ON/OFF switch, QR pairing, embedded console, Menu Bar) | macOS App |
+| [`apps/linux-bridge`](apps/linux-bridge) | Python + GTK + WebKit2GTK | Native Linux `vzrmcp-bridge` app, `.desktop` launcher, SVG icon, `systemd` user unit | Linux App |
 | [`apple/PhoneUseKit`](apple/PhoneUseKit) | Swift 6.0+ | Isolated SPM targets: `PhoneUseCore` & `PhoneUseReplayKit` (App Store safe), `PhoneUseLoopback` (sideload-only), `continuity-adapter` | Strictly Split |
 | [`firmware/hid-dongle-esp32s3`](firmware/hid-dongle-esp32s3) | Protocol Spec | Compact `PL` binary frame protocol for optional BLE/USB-C HID accessory with iOS keyboard parking | Hardware Companion |
 
@@ -166,7 +175,7 @@ systemctl --user enable --now phoneloom-bridge.service
 
 | Document | Audience | Contents |
 | :--- | :--- | :--- |
-| **[How to Use PhoneLoom](docs/HOW_TO_USE.md)** | Everyone (non-technical friendly) | Plain-English setup for macOS, Linux, Vezir on iPhone, safety approvals, and troubleshooting |
+| **[How to Use vzrmcp](docs/HOW_TO_USE.md)** | Everyone (non-technical friendly) | Plain-English setup for macOS, Linux, Vezir on iPhone, safety approvals, and troubleshooting |
 | **[Wire Protocol](docs/PROTOCOL.md)** | Integrators & Agent Developers | Streamable HTTP MCP (`2025-06-18`), REST API, `ScreenSnapshot` schema, and Vezir envelopes |
 | **[Security & Threat Model](docs/SECURITY.md)** | Security Reviewers | Out-of-band Policy Firewall, local PII redaction, anti-TOCTOU, and App Store binary isolation |
 | **[Vezir Integration](docs/VEZIR_INTEGRATION.md)** | Vezir Contributors | Dual-track App Store vs. AltStore/Sideload integration architecture |

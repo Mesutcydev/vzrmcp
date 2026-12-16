@@ -1,4 +1,4 @@
-# PhoneLoom Security & App Store Isolation Model
+# vzrmcp Security & App Store Isolation Model
 
 ## Core Security Invariants
 
@@ -12,13 +12,13 @@
    - Sensitive top-of-screen notification banners (`[REDACTED:NOTIFICATION_BANNER]`)
 3. **Anti-TOCTOU (Time-of-Check to Time-of-Use) Protection:** Every human approval ticket is cryptographically/monotonically bound to `expected_frame_seq`. If the device screen mutates before the approved action executes, the firewall denies execution and forces a fresh observation + approval.
 4. **Prompt-Injection Defense:** Untrusted screen text cannot expand tool privileges, bypass app allowlists, or approve its own tickets. Known prompt-injection phrases typed into inputs automatically escalate to `HIGH_RISK_ACTION`.
-5. **Opt-In Authenticated Network Surfaces:** `phoned serve` supports `--token <secret>` / `PHONELOOM_AUTH` Bearer authentication for `/mcp` and `/api/v1/vezir/envelope` and defaults to `127.0.0.1` unless LAN binding is explicitly enabled by the user.
+5. **Opt-In Authenticated Network Surfaces:** `phoned serve` supports `--token <secret>` / `VZRMCP_AUTH` Bearer authentication for `/mcp` and `/api/v1/vezir/envelope` and defaults to `127.0.0.1` unless LAN binding is explicitly enabled by the user.
 
 ---
 
 ## App Store vs. Sideload Binary Isolation
 
-PhoneLoom enforces **compile-time target isolation** in `apple/PhoneUseKit/Package.swift` so App Store builds never link private APIs or non-App-Store entitlements:
+vzrmcp enforces **compile-time target isolation** in `apple/PhoneUseKit/Package.swift` so App Store builds never link private APIs or non-App-Store entitlements:
 
 | SwiftPM Product / Build Flag | Allowed APIs | Private APIs / Loopback VPN? | App Store Eligible? |
 | :--- | :--- | :---: | :---: |

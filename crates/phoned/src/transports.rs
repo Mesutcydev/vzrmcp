@@ -30,7 +30,7 @@ use phonecore::transport::{ActionOutcome, DeviceDescriptor, DeviceTransport, Tra
 
 /// Locates the bundled or locally compiled `continuity-adapter` macOS helper binary.
 pub fn find_continuity_adapter() -> Option<PathBuf> {
-    if let Ok(explicit) = env::var("PHONELOOM_CONTINUITY_ADAPTER") {
+    if let Ok(explicit) = env::var("VZRMCP_CONTINUITY_ADAPTER") {
         let p = PathBuf::from(explicit);
         if p.is_file() {
             return Some(p);
@@ -45,8 +45,8 @@ pub fn find_continuity_adapter() -> Option<PathBuf> {
         }
     }
     let candidates = [
-        "/Users/m/.gemini/antigravity/scratch/phoneloom/apple/PhoneUseKit/.build/release/continuity-adapter",
-        "/Users/m/.gemini/antigravity/scratch/phoneloom/apple/PhoneUseKit/.build/debug/continuity-adapter",
+        "/Users/m/.gemini/antigravity/scratch/vzrmcp/apple/PhoneUseKit/.build/release/continuity-adapter",
+        "/Users/m/.gemini/antigravity/scratch/vzrmcp/apple/PhoneUseKit/.build/debug/continuity-adapter",
         "apple/PhoneUseKit/.build/release/continuity-adapter",
         "apple/PhoneUseKit/.build/debug/continuity-adapter",
     ];
@@ -57,6 +57,166 @@ pub fn find_continuity_adapter() -> Option<PathBuf> {
         }
     }
     None
+}
+
+/// Locates `pymobiledevice3`, which drives the physical iPhone's CoreDevice HID
+/// (touch, drag, buttons, keyboard) over Xcode's tunnel without Screen Recording
+/// or Accessibility TCC permissions and without a DeviceHub / Mirroring window.
+pub fn find_pymobiledevice3() -> Option<PathBuf> {
+    if let Ok(explicit) = env::var("VZRMCP_PYMOBILEDEVICE3") {
+        let p = PathBuf::from(explicit);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    if let Ok(home) = env::var("HOME") {
+        let p = PathBuf::from(home).join(".local/bin/pymobiledevice3");
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    for c in [
+        "/opt/homebrew/bin/pymobiledevice3",
+        "/usr/local/bin/pymobiledevice3",
+        "/usr/bin/pymobiledevice3",
+    ] {
+        let p = PathBuf::from(c);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    if let Ok(path) = env::var("PATH") {
+        for dir in path.split(':') {
+            let p = PathBuf::from(dir).join("pymobiledevice3");
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+fn run_pym3(args: &[String], label: &str) -> Result<String, TransportError> {
+    let bin = find_pymobiledevice3().ok_or_else(|| {
+        TransportError::NotConnected(
+            "pymobiledevice3 not found (install with: pipx install pymobiledevice3)".into(),
+        )
+    })?;
+    let out = Command::new(&bin)
+        .args(args)
+        .output()
+        .map_err(|e| TransportError::ExecutionFailed(format!("Failed to launch pymobiledevice3: {e}")))?;
+    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    if !out.status.success() {
+        let detail = if !stderr.is_empty() { stderr } else { stdout };
+        let tail: Vec<&str> = detail.lines().rev().take(2).collect();
+        let mut tail: Vec<&str> = tail.into_iter().rev().collect();
+        if tail.is_empty() {
+            tail.push("no error output");
+        }
+        let msg: String = tail.join(" | ").chars().take(260).collect();
+        return Err(TransportError::ExecutionFailed(format!("{label} failed: {msg}")));
+    }
+    Ok(stdout)
+}
+
+fn norm_to_unit(v: u16) -> String {
+    format!("{:.3}", (v.min(1000) as f64) / 1000.0)
+}
+
+/// Runs a CoreDevice HID action through pymobiledevice3. Returns `Ok(None)` for
+/// actions that pymobiledevice3 does not cover (caller falls back to adapter).
+fn run_pym3_coredevice(
+    action: &ActionCommand,
+    latest: Option<&ScreenSnapshot>,
+    seq: u64,
+) -> Result<Option<ActionOutcome>, TransportError> {
+    if find_pymobiledevice3().is_none() {
+        return Ok(None);
+    }
+    let arg = |s: &str| s.to_string();
+    match action {
+        ActionCommand::Tap { target } => {
+            let (x, y) = resolve_target_point(target, latest)?;
+            let args = vec![
+                arg("developer"), arg("core-device"), arg("hid"), arg("tap"),
+                norm_to_unit(x), norm_to_unit(y),
+            ];
+            run_pym3(&args, "CoreDevice tap")?;
+            Ok(Some(ActionOutcome {
+                ok: true,
+                message: format!("Tapped ({x}, {y}) on physical iPhone via CoreDevice HID."),
+                frame_seq: seq,
+            }))
+        }
+        ActionCommand::LongPress { target, duration_ms } => {
+            let (x, y) = resolve_target_point(target, latest)?;
+            let hold = format!("{:.2}", (*duration_ms as f64 / 1000.0).clamp(0.05, 5.0));
+            let args = vec![
+                arg("developer"), arg("core-device"), arg("hid"), arg("tap"),
+                arg("--hold"), hold, norm_to_unit(x), norm_to_unit(y),
+            ];
+            run_pym3(&args, "CoreDevice long press")?;
+            Ok(Some(ActionOutcome {
+                ok: true,
+                message: format!("Long-pressed ({x}, {y}) for {duration_ms}ms."),
+                frame_seq: seq,
+            }))
+        }
+        ActionCommand::Swipe { from_x, from_y, to_x, to_y, duration_ms } => {
+            let secs = format!("{:.2}", (*duration_ms as f64 / 1000.0).clamp(0.05, 3.0));
+            let args = vec![
+                arg("developer"), arg("core-device"), arg("hid"), arg("drag"),
+                arg("--duration"), secs,
+                norm_to_unit(*from_x), norm_to_unit(*from_y),
+                norm_to_unit(*to_x), norm_to_unit(*to_y),
+            ];
+            run_pym3(&args, "CoreDevice swipe")?;
+            Ok(Some(ActionOutcome {
+                ok: true,
+                message: format!("Swiped ({from_x},{from_y}) -> ({to_x},{to_y}) on physical iPhone."),
+                frame_seq: seq,
+            }))
+        }
+        ActionCommand::TypeText { text, submit } => {
+            let mut payload = text.clone();
+            if *submit {
+                payload.push('\n');
+            }
+            let args = vec![
+                arg("developer"), arg("core-device"), arg("universal-hid-service"),
+                arg("type"), arg("--"), payload,
+            ];
+            run_pym3(&args, "CoreDevice type")?;
+            Ok(Some(ActionOutcome {
+                ok: true,
+                message: format!("Typed {} chars on physical iPhone (submit={submit}).", text.chars().count()),
+                frame_seq: seq,
+            }))
+        }
+        ActionCommand::PressButton { button } => {
+            let name = match button {
+                phonecore::schema::HardwareButton::Home => "home",
+                phonecore::schema::HardwareButton::Lock => "lock",
+                phonecore::schema::HardwareButton::VolumeUp => "volume-up",
+                phonecore::schema::HardwareButton::VolumeDown => "volume-down",
+                phonecore::schema::HardwareButton::Siri => "siri",
+                phonecore::schema::HardwareButton::Action => return Ok(None),
+            };
+            let args = vec![
+                arg("developer"), arg("core-device"), arg("hid"), arg("button"),
+                arg(name), arg("press"),
+            ];
+            run_pym3(&args, "CoreDevice button")?;
+            Ok(Some(ActionOutcome {
+                ok: true,
+                message: format!("Pressed physical button '{name}' on iPhone."),
+                frame_seq: seq,
+            }))
+        }
+        _ => Ok(None),
+    }
 }
 
 fn parse_adapter_snapshot(
@@ -368,7 +528,7 @@ impl SimCtlTransport {
     }
 
     pub fn capture_frame_jpeg(&self) -> Result<Vec<u8>, TransportError> {
-        let jpg = unique_temp_path("phoneloom_sim_stream", "jpg");
+        let jpg = unique_temp_path("vzrmcp_sim_stream", "jpg");
         let shot = Command::new("xcrun")
             .args([
                 "simctl",
@@ -422,7 +582,7 @@ impl DeviceTransport for SimCtlTransport {
         let adapter = find_continuity_adapter().ok_or_else(|| {
             TransportError::NotConnected("continuity-adapter helper required for Vision OCR".into())
         })?;
-        let tmp = unique_temp_path("phoneloom_sim_frame", "png");
+        let tmp = unique_temp_path("vzrmcp_sim_frame", "png");
         let shot = Command::new("xcrun")
             .args(["simctl", "io", "booted", "screenshot", tmp.to_string_lossy().as_ref()])
             .output()
@@ -493,6 +653,8 @@ impl DeviceTransport for SimCtlTransport {
 pub struct CoreDeviceTransport {
     frame_seq: AtomicU64,
     last_hash: Mutex<Option<TileGridHash>>,
+    /// Optional CoreDevice UDID chosen with `phone_select_transport` (`device_id`).
+    selected_id: Mutex<Option<String>>,
 }
 
 impl CoreDeviceTransport {
@@ -500,7 +662,32 @@ impl CoreDeviceTransport {
         Self {
             frame_seq: AtomicU64::new(0),
             last_hash: Mutex::new(None),
+            selected_id: Mutex::new(None),
         }
+    }
+
+    /// Chooses one of the paired physical iPhones (by UDID or name). Returns the
+    /// matched descriptor, or None when no connected phone matches.
+    pub fn select_device(&self, query: &str) -> Option<DeviceDescriptor> {
+        let q = query.trim();
+        if q.is_empty() {
+            return None;
+        }
+        let phones = discover_coredevice_phones();
+        let found = phones.into_iter().find(|p| {
+            p.connected && (p.device_id.eq_ignore_ascii_case(q) || p.name.eq_ignore_ascii_case(q))
+        })?;
+        *self.selected_id.lock().unwrap() = Some(found.device_id.clone());
+        Some(found)
+    }
+
+    fn preferred_phone(&self, phones: Vec<DeviceDescriptor>) -> Option<DeviceDescriptor> {
+        if let Some(id) = self.selected_id.lock().unwrap().clone() {
+            if let Some(p) = phones.iter().find(|p| p.device_id == id && p.connected) {
+                return Some(p.clone());
+            }
+        }
+        None
     }
 
     pub fn is_devicehub_visible() -> bool {
@@ -524,8 +711,8 @@ impl CoreDeviceTransport {
                 "No paired physical iPhone reachable via CoreDevice.".into(),
             ));
         }
-        let png = unique_temp_path("phoneloom_cd_stream", "png");
-        let jpg = unique_temp_path("phoneloom_cd_stream", "jpg");
+        let png = unique_temp_path("vzrmcp_cd_stream", "png");
+        let jpg = unique_temp_path("vzrmcp_cd_stream", "jpg");
         let shot = Command::new("xcrun")
             .args([
                 "devicectl",
@@ -577,6 +764,9 @@ impl CoreDeviceTransport {
 impl DeviceTransport for CoreDeviceTransport {
     fn descriptor(&self) -> DeviceDescriptor {
         let phones = discover_coredevice_phones();
+        if let Some(chosen) = self.preferred_phone(phones.clone()) {
+            return chosen;
+        }
         if let Some(connected) = phones.iter().find(|p| p.connected) {
             return connected.clone();
         }
@@ -611,7 +801,7 @@ impl DeviceTransport for CoreDeviceTransport {
         let adapter = find_continuity_adapter().ok_or_else(|| {
             TransportError::NotConnected("continuity-adapter helper required for Vision OCR".into())
         })?;
-        let tmp = unique_temp_path("phoneloom_coredevice_frame", "png");
+        let tmp = unique_temp_path("vzrmcp_coredevice_frame", "png");
         let shot = Command::new("xcrun")
             .args([
                 "devicectl",
@@ -710,6 +900,17 @@ impl DeviceTransport for CoreDeviceTransport {
                 frame_seq: seq,
             });
         }
+        // Prefer pymobiledevice3 CoreDevice HID (works headlessly over Xcode's tunnel,
+        // no Screen Recording / Accessibility permission and no DeviceHub window).
+        match run_pym3_coredevice(action, latest, seq) {
+            Ok(Some(outcome)) => return Ok(outcome),
+            Ok(None) => {}
+            Err(e) => {
+                if !Self::is_devicehub_visible() && !ContinuityMirrorTransport::is_window_visible() {
+                    return Err(e);
+                }
+            }
+        }
         if let Some(adapter) = find_continuity_adapter() {
             if Self::is_devicehub_visible() {
                 return run_adapter_act(&adapter, "devicehub", action, latest, seq);
@@ -719,8 +920,8 @@ impl DeviceTransport for CoreDeviceTransport {
             }
         }
         Err(TransportError::NotConnected(format!(
-            "Observed physical iPhone '{}' natively via CoreDevice! To inject touch/type events, open Xcode's DeviceHub.app (or iPhone Mirroring.app) for '{}' on your Mac.",
-            desc.name, desc.name
+            "Physical iPhone '{}' is reachable over CoreDevice, but touch/typing needs `pymobiledevice3` (pipx install pymobiledevice3) or an open DeviceHub / iPhone Mirroring window.",
+            desc.name
         )))
     }
 }
@@ -874,7 +1075,7 @@ impl DeviceTransport for VirtualDemoTransport {
             frame_seq: seq,
             screen_hash,
             changed_tiles,
-            active_app: Some("com.phoneloom.demo".into()),
+            active_app: Some("com.vzrmcp.demo".into()),
             elements,
             redactions: vec![],
             screenshot_b64: None,

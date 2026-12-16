@@ -1,5 +1,5 @@
 [Unit]
-Description=PhoneLoom Bridge & Streamable HTTP MCP Daemon (phoned)
+Description=vzrmcp & Streamable HTTP MCP Daemon (phoned)
 After=network-online.target
 
 [Service]

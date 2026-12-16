@@ -1,4 +1,4 @@
-//! PhoneLoom host daemon (`phoned` v0.2.0).
+//! vzrmcp host daemon (`phoned` v0.2.0).
 //!
 //! Commands:
 //!   phoned serve [--host 127.0.0.1] [--port 7740] [--token <secret>] [--transport auto|mirror|simctl|coredevice|demo]
@@ -37,7 +37,7 @@ fn main() {
         "serve" => {
             let mut host = "127.0.0.1".to_string();
             let mut port = 7740u16;
-            let mut token = env::var("PHONELOOM_AUTH").ok().filter(|s| !s.trim().is_empty());
+            let mut token = env::var("VZRMCP_AUTH").ok().filter(|s| !s.trim().is_empty());
             let mut i = 1;
             while i < args.len() {
                 match args[i].as_str() {
@@ -73,7 +73,7 @@ fn main() {
             println!("{}", controller.devices_json().to_json_string());
         }
         "doctor" => {
-            println!("PhoneLoom Host Doctor (v0.2.0)");
+            println!("vzrmcp Host Doctor (v0.2.0)");
             println!("  Active transport   : {}", controller.active_kind().as_str());
             println!("  Continuity adapter : {}", transports::find_continuity_adapter().map(|p| p.display().to_string()).unwrap_or_else(|| "not found".into()));
             println!("  iPhone Mirroring   : {}", if transports::ContinuityMirrorTransport::is_window_visible() { "visible (LIVE)" } else { "not open" });
@@ -83,7 +83,7 @@ fn main() {
             println!("  PII Redactor       : active (OTP, Luhn cards, API secrets, emails, secure fields)");
         }
         _ => {
-            println!("PhoneLoom Host Daemon (phoned v0.2.0)");
+            println!("vzrmcp Host Daemon (phoned v0.2.0)");
             println!("Usage:");
             println!("  phoned serve [--host 127.0.0.1] [--port 7740] [--token <secret>] [--transport auto|mirror|simctl|coredevice|demo]");
             println!("  phoned mcp [--transport auto|mirror|simctl|coredevice|demo]");
@@ -133,6 +133,150 @@ mod tests {
             &json::parse(&format!(r#"{{"action":"tap","ref":"e3","approval_ticket_id":"{ticket_id}"}}"#)).unwrap(),
         );
         assert_eq!(approved_res.get("executed").and_then(|v| v.as_bool()), Some(true));
+    }
+
+    #[test]
+    fn phone_task_runs_multi_step_plan_and_stops_on_firewall() {
+        let ctrl = DaemonController::new(Some(ActiveTransportKind::VirtualDemo));
+
+        // A full plan: app launch, wait, label tap, type into a field, scroll, observe.
+        let res = ctrl.call_tool(
+            "phone_task",
+            &json::parse(
+                r#"{"steps":[
+                    {"action":"launch_app","app":"maps"},
+                    {"action":"wait","duration_ms":10},
+                    {"action":"tap_text","text":"Search Catalog"},
+                    {"action":"type_text","text":"coffee","into":"Search Catalog"},
+                    {"action":"scroll","direction":"down","amount":300},
+                    {"action":"observe"}
+                ]}"#,
+            )
+            .unwrap(),
+        );
+        assert_eq!(res.get("ok").and_then(|v| v.as_bool()), Some(true));
+        assert_eq!(res.get("completed").and_then(|v| v.as_u64()), Some(6));
+        let steps = res.get("steps").and_then(|v| v.as_array()).expect("steps array");
+        assert_eq!(steps.len(), 6);
+        assert_eq!(
+            steps[2].get("target").and_then(|v| v.as_str()),
+            Some("Search Catalog [e1]")
+        );
+        let final_els = res
+            .get("final")
+            .and_then(|f| f.get("elements"))
+            .and_then(|e| e.as_array())
+            .map(|a| a.len())
+            .unwrap_or(0);
+        assert!(final_els > 0);
+
+        // A high-risk label tap pauses the plan with an approval ticket.
+        let res2 = ctrl.call_tool(
+            "phone_task",
+            &json::parse(r#"{"steps":[{"action":"tap_text","text":"Checkout"}]}"#).unwrap(),
+        );
+        assert_eq!(res2.get("ok").and_then(|v| v.as_bool()), Some(false));
+        assert_eq!(res2.get("completed").and_then(|v| v.as_u64()), Some(0));
+        let ticket = res2
+            .get("steps")
+            .and_then(|s| s.as_array())
+            .and_then(|a| a.first())
+            .and_then(|st| st.get("verdict"))
+            .and_then(|v| v.get("ticket_id"))
+            .and_then(|v| v.as_str());
+        assert!(ticket.is_some(), "expected a pending approval ticket");
+
+        // Missing label stops cleanly instead of hanging.
+        let res3 = ctrl.call_tool(
+            "phone_task",
+            &json::parse(r#"{"steps":[{"action":"tap_text","text":"No Such Button"}]}"#).unwrap(),
+        );
+        assert_eq!(res3.get("ok").and_then(|v| v.as_bool()), Some(false));
+    }
+
+    #[test]
+    fn approval_ticket_is_bound_to_the_exact_action_and_device() {
+        let ctrl = DaemonController::new(Some(ActiveTransportKind::VirtualDemo));
+        let res = ctrl.call_tool(
+            "phone_act",
+            &json::parse(r#"{"action":"tap","ref":"e3"}"#).unwrap(),
+        );
+        let ticket = res
+            .get("verdict")
+            .and_then(|v| v.get("ticket_id"))
+            .and_then(|v| v.as_str())
+            .expect("ticket")
+            .to_string();
+        ctrl.decide_approval(&ticket, true);
+        // A ticket approved for "tap e3" must not authorize a different action.
+        let wrong = ctrl.call_tool(
+            "phone_act",
+            &json::parse(&format!(
+                r#"{{"action":"press_button","button":"lock","approval_ticket_id":"{ticket}"}}"#
+            ))
+            .unwrap(),
+        );
+        assert_eq!(wrong.get("executed").and_then(|v| v.as_bool()), Some(false));
+        let reason = wrong
+            .get("verdict")
+            .and_then(|v| v.get("reason"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        assert!(reason.contains("different action"), "reason was: {reason}");
+    }
+
+    #[test]
+    fn task_wait_assert_scroll_and_recipes_work_in_demo() {
+        let recipe_path = std::env::temp_dir().join(format!(
+            "vzrmcp_recipes_test_{}.json",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&recipe_path);
+        let ctrl = DaemonController::with_recipes_path(
+            Some(ActiveTransportKind::VirtualDemo),
+            recipe_path.clone(),
+        );
+
+        let res = ctrl.call_tool(
+            "phone_task",
+            &json::parse(
+                r#"{"steps":[
+                    {"action":"wait_for_text","text":"Search Catalog","timeout_ms":1000},
+                    {"action":"assert_text","text":"Search Catalog"},
+                    {"action":"scroll_to_text","text":"Search Catalog","max_scrolls":2},
+                    {"action":"assert_text","text":"Definitely Not On Screen","timeout_ms":100}
+                ]}"#,
+            )
+            .unwrap(),
+        );
+        assert_eq!(res.get("ok").and_then(|v| v.as_bool()), Some(false));
+        assert_eq!(res.get("completed").and_then(|v| v.as_u64()), Some(4 - 1));
+
+        let save = ctrl.call_tool(
+            "phone_recipe_save",
+            &json::parse(
+                r#"{"name":"Demo Note","description":"Read the screen","steps":[{"action":"observe"}]}"#,
+            )
+            .unwrap(),
+        );
+        assert_eq!(save.get("ok").and_then(|v| v.as_bool()), Some(true));
+        let list = ctrl.call_tool("phone_recipe_list", &json::parse("{}").unwrap());
+        assert_eq!(
+            list.get("recipes").and_then(|v| v.as_array()).map(|a| a.len()),
+            Some(1)
+        );
+        let run = ctrl.call_tool(
+            "phone_recipe_run",
+            &json::parse(r#"{"name":"demo note"}"#).unwrap(),
+        );
+        assert_eq!(run.get("ok").and_then(|v| v.as_bool()), Some(true));
+        assert_eq!(run.get("recipe").and_then(|v| v.as_str()), Some("demo note"));
+        let del = ctrl.call_tool(
+            "phone_recipe_delete",
+            &json::parse(r#"{"name":"Demo Note"}"#).unwrap(),
+        );
+        assert_eq!(del.get("ok").and_then(|v| v.as_bool()), Some(true));
+        let _ = std::fs::remove_file(&recipe_path);
     }
 
     #[test]

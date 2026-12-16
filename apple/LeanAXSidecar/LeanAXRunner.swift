@@ -3,7 +3,7 @@ import Network
 #if canImport(XCTest)
 import XCTest
 
-/// Clean-room, ultra-lightweight Swift XCTest Accessibility Sidecar for PhoneLoom.
+/// Clean-room, ultra-lightweight Swift XCTest Accessibility Sidecar for vzrmcp.
 ///
 /// Key properties:
 /// - Zero WebDriverAgent bloat — single-file Network.framework HTTP/1.1 listener on port 8100
@@ -59,7 +59,7 @@ final class LeanAXSidecarTests: XCTestCase {
 
         switch (method, path) {
         case ("GET", "/ax/health"):
-            return "{\"ok\":true,\"runner\":\"phoneloom-lean-ax\"}"
+            return "{\"ok\":true,\"runner\":\"vzrmcp-lean-ax\"}"
 
         case ("GET", "/ax/snapshot"):
             // Depth-ladder snapshot prevents XCTest hangs on deep UI trees.

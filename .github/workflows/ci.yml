@@ -14,7 +14,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo test --workspace
       - run: cargo build --release --workspace
-      - run: python3 -m py_compile apps/linux-bridge/phoneloom-bridge-linux.py
+      - run: python3 -m py_compile apps/linux-bridge/vzrmcp-bridge-linux.py
       - run: bash -n apps/linux-bridge/install-linux.sh
 
   rust-and-swift-macos:

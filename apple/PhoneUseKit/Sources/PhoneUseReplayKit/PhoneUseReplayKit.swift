@@ -17,7 +17,7 @@ public enum HIDCommand: Equatable, Sendable {
     /// software keyboard remains usable for the human user.
     case parkKeyboard
 
-    /// Encodes into PhoneLoom's compact binary wire frame (`0x50 0x4C` magic header).
+    /// Encodes into vzrmcp's compact binary wire frame (`0x50 0x4C` magic header).
     public func encodeFrame() -> Data {
         var data = Data([0x50, 0x4C]) // "PL"
         switch self {

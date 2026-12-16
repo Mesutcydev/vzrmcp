@@ -1,23 +1,23 @@
-# How to Use PhoneLoom (Plain-English Guide for Everyone)
+# How to Use vzrmcp (Plain-English Guide for Everyone)
 
-You do **not** need to be a programmer to use PhoneLoom. This guide walks you through turning it on, connecting it to **Vezir** on your iPhone, and understanding the safety lock that protects you from accidental clicks or purchases.
+You do **not** need to be a programmer to use vzrmcp. This guide walks you through turning it on, connecting it to **Vezir** on your iPhone, and understanding the safety lock that protects you from accidental clicks or purchases.
 
 ---
 
-## What Does PhoneLoom Actually Do?
+## What Does vzrmcp Actually Do?
 
-Think of PhoneLoom as a **safe remote control bridge** between your computer (Mac or Linux) and your AI assistant (like **Vezir** on your iPhone, or Claude/Codex on your computer):
+Think of vzrmcp as a **safe remote control bridge** between your computer (Mac or Linux) and your AI assistant (like **Vezir** on your iPhone, or Claude/Codex on your computer):
 
 1. **You turn the Bridge ON** with one click on your desktop.
-2. **You see a live screen console** inside the PhoneLoom window showing every button on the screen.
+2. **You see a live screen console** inside the vzrmcp window showing every button on the screen.
 3. **Private info is hidden automatically** — one-time verification codes (OTPs), passwords, and credit card numbers are scrubbed locally before an AI ever sees them.
-4. **A built-in Safety Firewall protects you** — if an AI tries to tap something risky like **Pay**, **Buy**, **Transfer**, **Delete**, or a password box, PhoneLoom **freezes the action** and waits for you to click **Approve** or **Reject**.
+4. **A built-in Safety Firewall protects you** — if an AI tries to tap something risky like **Pay**, **Buy**, **Transfer**, **Delete**, or a password box, vzrmcp **freezes the action** and waits for you to click **Approve** or **Reject**.
 
 ---
 
-## Part 1 — Using PhoneLoom on Mac (30 Seconds)
+## Part 1 — Using vzrmcp on Mac (30 Seconds)
 
-1. Double-click **PhoneLoom Bridge.app** on your Desktop.
+1. Double-click **vzrmcp.app** on your Desktop.
 2. Click the big circular **Power Ring** in the center (or the **ON / OFF** toggle in the top-right corner).
 3. The badge at the top turns green (**`LIVE · :7740`**) and the **Live Console** opens right inside the window.
 4. Want to turn it off? Flip the top-right toggle to **OFF** (or click the small antenna icon in your Mac's top Menu Bar → **Turn Server OFF**).
@@ -32,18 +32,18 @@ Think of PhoneLoom as a **safe remote control bridge** between your computer (Ma
 
 ---
 
-## Part 2 — Using PhoneLoom on Linux
+## Part 2 — Using vzrmcp on Linux
 
-1. Open a Terminal in the `phoneloom` folder and run the one-line installer:
+1. Open a Terminal in the `vzrmcp` folder and run the one-line installer:
    ```bash
    ./apps/linux-bridge/install-linux.sh
    ```
    *(Optional on Ubuntu/Debian for the built-in console screen: `sudo apt install python3-gi gir1.2-gtk-3.0 gir1.2-webkit2-4.1`)*
-2. Double-click **PhoneLoom Bridge** on your Desktop (or open it from your Applications menu).
+2. Double-click **vzrmcp** on your Desktop (or open it from your Applications menu).
 3. Click **Turn Server ON** in the top-right corner.
 4. Want it running automatically in the background on a headless Linux box? Run:
    ```bash
-   systemctl --user enable --now phoneloom-bridge.service
+   systemctl --user enable --now vzrmcp-bridge.service
    ```
 
 ---
@@ -52,18 +52,18 @@ Think of PhoneLoom as a **safe remote control bridge** between your computer (Ma
 
 Make sure your **iPhone and your Mac/Linux computer are on the same Wi-Fi network**.
 
-1. On your computer, open **PhoneLoom Bridge** and turn the switch **ON**.
-2. Click the **Connect Vezir** tab at the top of the PhoneLoom Bridge window.
+1. On your computer, open **vzrmcp** and turn the switch **ON**.
+2. Click the **Connect Vezir** tab at the top of the vzrmcp window.
 3. Make sure **"Listen on Wi-Fi LAN (0.0.0.0)"** is checked (if you change it, toggle the server OFF then ON once).
 4. Copy two things from that page:
    - **MCP Endpoint URL** (looks like `http://192.168.1.25:7740/mcp`)
    - **Bearer Token** (looks like `pl-9a8b7c6d5e4f12`)
 5. On your iPhone, open **Vezir**:
    - Go to **Settings › Connections › Add a connection**.
-   - Tap **PhoneLoom**.
+   - Tap **vzrmcp**.
    - Paste the **MCP Endpoint URL** and the **Bearer Token**.
    - Tap **Connect**.
-6. That's it! Now you can ask Vezir things like *"Use PhoneLoom to check what's on the connected phone screen."*
+6. That's it! Now you can ask Vezir things like *"Use vzrmcp to check what's on the connected phone screen."*
 
 ---
 
@@ -77,7 +77,7 @@ Inside the **Console** screen, each box drawn over the iPhone has a color that t
 | **Amber / Yellow** | Sensitive or financial action (e.g., **Pay**, **Buy**, **Checkout**, **Delete**) | **Blocked automatically** — appears in the **Policy Firewall Queue** on the right for your 1-tap **Approve & Run** or **Reject** |
 | **Red** | Password, CVV, or secret credential field | **Blocked automatically** and its typed value is replaced with `[REDACTED:SECRET]` |
 
-> **Extra Safety Lock (Anti-Bait-and-Switch):** Even after you click **Approve**, if the phone screen suddenly changes (for example, a popup jumps in front of the button), PhoneLoom cancels the tap automatically and asks again so the AI can never accidentally click the wrong thing.
+> **Extra Safety Lock (Anti-Bait-and-Switch):** Even after you click **Approve**, if the phone screen suddenly changes (for example, a popup jumps in front of the button), vzrmcp cancels the tap automatically and asks again so the AI can never accidentally click the wrong thing.
 
 ---
 
@@ -86,7 +86,13 @@ Inside the **Console** screen, each box drawn over the iPhone has a color that t
 | Problem | Easy Fix |
 | :--- | :--- |
 | Browser says `{"error":"Route not found"}` | Open `http://127.0.0.1:7740/` for the visual Console. `/mcp` and `/api/v1/vezir/envelope` are API links for Vezir/AI apps. |
-| Vezir on iPhone says **"Couldn't reach it"** | Confirm both devices are on the **same Wi-Fi**, the switch in PhoneLoom Bridge is **ON**, and **"Listen on Wi-Fi LAN (0.0.0.0)"** is checked. |
-| Vezir says **"Unauthorized (401)"** | Copy the exact **Bearer Token** from the **Connect Vezir** tab and paste it in Vezir › Settings › Connections › PhoneLoom › **Update token**. |
-| Mac asks for Screen Recording permission | Open **System Settings › Privacy & Security › Screen & System Audio Recording** and enable PhoneLoom / Terminal when using iPhone Mirroring. |
-| Want to stop everything immediately? | Flip the top-right toggle to **OFF** or quit **PhoneLoom Bridge** — the background server stops immediately. |
+| Vezir on iPhone says **"Couldn't reach it"** | Confirm both devices are on the **same Wi-Fi**, the switch in vzrmcp is **ON**, and **"Listen on Wi-Fi LAN (0.0.0.0)"** is checked. |
+| Vezir says **"Unauthorized (401)"** | Copy the exact **Bearer Token** from the **Connect Vezir** tab and paste it in Vezir › Settings › Connections › vzrmcp › **Update token**. |
+| Mac asks for Screen Recording permission | Open **System Settings › Privacy & Security › Screen & System Audio Recording** and enable vzrmcp / Terminal when using iPhone Mirroring. |
+| Tapping or typing on a physical iPhone says `pymobiledevice3 not found` | Install it once in Terminal: `pipx install pymobiledevice3`. This drives the iPhone's touch screen and keyboard over Xcode's CoreDevice tunnel, so no extra Mac permission or window is needed. |
+| A multi-step request in Vezir stops after opening the app | Update vzrmcp, then refresh the vzrmcp connection in Vezir (Connections › vzrmcp) so the new `phone_task` tool appears; ask again with "Use vzrmcp to …" so Vezir performs the whole sequence in one call. |
+| Vezir only opens the app and never scrolls | Refresh the connection (Load tools again) and phrase one request with the whole task, e.g. "Use vzrmcp to open Safari, go to thevamp.app and scroll to the middle." The `phone_task` executor supports `wait_for_text`, `assert_text` and `scroll_to_text` now. |
+| vzrmcp task finishes while you are in another app | The new vzrmcp-aware Vezir (build 89+) keeps the turn alive and shows a Dynamic Island / Lock Screen activity; allow Notifications for Vezir to get the "Vezir finished" banner, and refresh the vzrmcp connection once after updating either app. |
+| Remote (Wi-Fi) REST calls return 401 | All `/api/v1/*` routes now require the Bearer token from non-loopback clients. Pass `Authorization: Bearer <token>` (Vezir's live preview does this automatically); the Mac's own desktop app and web console on 127.0.0.1 are exempt. |
+| You want to replay a task | Ask Vezir to save it with `phone_recipe_save` (or call the tool) and later run it with `phone_recipe_run`; `phone_recipe_list` shows saved recipes. |
+| Want to stop everything immediately? | Flip the top-right toggle to **OFF** or quit **vzrmcp** — the background server stops immediately. |
