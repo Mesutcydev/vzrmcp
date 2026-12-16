@@ -12,7 +12,7 @@
    - Sensitive top-of-screen notification banners (`[REDACTED:NOTIFICATION_BANNER]`)
 3. **Anti-TOCTOU (Time-of-Check to Time-of-Use) Protection:** Every human approval ticket is cryptographically/monotonically bound to `expected_frame_seq`. If the device screen mutates before the approved action executes, the firewall denies execution and forces a fresh observation + approval.
 4. **Prompt-Injection Defense:** Untrusted screen text cannot expand tool privileges, bypass app allowlists, or approve its own tickets. Known prompt-injection phrases typed into inputs automatically escalate to `HIGH_RISK_ACTION`.
-5. **Opt-In Authenticated Network Surfaces:** `phoned serve` supports `--token <secret>` / `VZRMCP_AUTH` Bearer authentication for `/mcp` and `/api/v1/vezir/envelope` and defaults to `127.0.0.1` unless LAN binding is explicitly enabled by the user.
+5. **Opt-In Authenticated Network Surfaces:** `phoned serve` supports `--token <secret>` / `VZRMCP_AUTH` Bearer authentication: required for `/mcp`, `/api/v1/vezir/envelope`, and — when a token is configured — every other `/api/v1/*` route for non-loopback callers (loopback desktop/web-console calls stay exempt). It defaults to `127.0.0.1` unless LAN binding is explicitly enabled by the user.
 
 ---
 

@@ -14,9 +14,9 @@
 
 | Download | Platform | What's Inside |
 | :--- | :--- | :--- |
-| **[`Vezir-sideload-universal-1.0-81.ipa`](https://github.com/Mesutcydev/phoneloom/releases/download/v0.2.0/Vezir-sideload-universal-1.0-81.ipa)** | **iOS 27+ (Sideload)** | Clean universal IPA (no restricted entitlements, 1 App ID, no ExtensionKit issues) — works with AltStore, SideStore, Sideloadly, Feather & Free Apple IDs |
-| **[`vzrmcp-macOS-v0.4.0.zip`](https://github.com/Mesutcydev/phoneloom/releases/download/v0.4.0/vzrmcp-macOS-v0.4.0.zip)** | macOS 15+ (Apple Silicon) | Ready-to-run `vzrmcp.app` (formerly PhoneLoom Bridge) — **Watchtower UI**: event feed, live phone stage, Guard approval queue, ⌘K command palette; new app icon; ON/OFF bridge, live CoreDevice + iPhone Mirroring + Simulator drivers, QR pairing & Menu Bar |
-| **[`SHA256SUMS.txt`](https://github.com/Mesutcydev/phoneloom/releases/download/v0.4.0/SHA256SUMS.txt)** | All | SHA-256 verification checksums |
+| **[`Vezir-sideload-universal-1.0-81.ipa`](https://github.com/Mesutcydev/vzrmcp/releases/download/v0.2.0/Vezir-sideload-universal-1.0-81.ipa)** | **iOS 27+ (Sideload)** | Clean universal IPA (no restricted entitlements, 1 App ID, no ExtensionKit issues) — works with AltStore, SideStore, Sideloadly, Feather & Free Apple IDs |
+| **[`vzrmcp-macOS-v0.4.0.zip`](https://github.com/Mesutcydev/vzrmcp/releases/download/v0.4.0/vzrmcp-macOS-v0.4.0.zip)** | macOS 15+ (Apple Silicon) | Ready-to-run `vzrmcp.app` (formerly PhoneLoom Bridge) — **Watchtower UI**: event feed, live phone stage, Guard approval queue, ⌘K command palette; new app icon; ON/OFF bridge, live CoreDevice + iPhone Mirroring + Simulator drivers, QR pairing & Menu Bar |
+| **[`SHA256SUMS.txt`](https://github.com/Mesutcydev/vzrmcp/releases/download/v0.4.0/SHA256SUMS.txt)** | All | SHA-256 verification checksums |
 
 
 ![vzrmcp macOS app — Watchtower UI](docs/screenshots/watchtower.jpg)
@@ -109,7 +109,7 @@ Every action proposed by an LLM, MCP client, or Playbook is evaluated **outside 
 
 ### 1. Build & Test the Zero-Dependency Rust Core (macOS or Linux)
 ```bash
-git clone https://github.com/Mesutcydev/phoneloom.git vzrmcp
+git clone https://github.com/Mesutcydev/vzrmcp.git vzrmcp
 cd vzrmcp
 cargo test --workspace
 ```
