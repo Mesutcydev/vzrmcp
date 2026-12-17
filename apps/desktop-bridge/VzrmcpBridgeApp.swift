@@ -341,6 +341,91 @@ struct LinuxVM: Equatable {
     }
 }
 
+/// One local Apple `container` VM shown in the app's VMs menu and menu-bar menu.
+struct LinuxVMEntry: Identifiable, Equatable {
+    let id: String
+    let image: String
+    let cpus: Int
+    let memoryMB: Int
+    var state: String
+
+    var displayName: String {
+        id == "vzrmcp-linux-vm" ? "Linux VM (vzrmcp)" : id
+    }
+
+    var isRunning: Bool { state == "running" }
+    var isBusy: Bool { state == "building_image" || state == "starting" }
+
+    var statusText: String {
+        switch state {
+        case "running": return "On"
+        case "stopped", "not_created", "not created": return "Off"
+        case "building_image": return "Building image…"
+        case "starting": return "Starting…"
+        case "error": return "Error"
+        default: return state.replacingOccurrences(of: "_", with: " ").capitalized
+        }
+    }
+
+    var detailText: String {
+        "\(image) · \(cpus) CPU · \(memoryMB) MB"
+    }
+}
+
+/// Runs the Apple container CLI off the main thread for the VMs menu.
+enum ContainerVMCLI {
+    static func binary() -> String? {
+        let candidates = [
+            "/opt/homebrew/bin/container",
+            "/usr/local/bin/container",
+            "/usr/bin/container",
+        ]
+        return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
+    }
+
+    static func run(_ args: [String]) -> (code: Int32, out: Data, error: String) {
+        guard let bin = binary() else { return (-1, Data(), "Apple container CLI not found") }
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: bin)
+        proc.arguments = args
+        let out = Pipe()
+        let err = Pipe()
+        proc.standardOutput = out
+        proc.standardError = err
+        do { try proc.run() } catch { return (-1, Data(), error.localizedDescription) }
+        proc.waitUntilExit()
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        let errText = String(data: err.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return (proc.terminationStatus, data, errText)
+    }
+
+    static func listEntries() -> [LinuxVMEntry] {
+        let res = run(["list", "--all", "--format", "json"])
+        guard res.code == 0,
+              let arr = try? JSONSerialization.jsonObject(with: res.out) as? [[String: Any]] else { return [] }
+        var entries: [LinuxVMEntry] = []
+        for item in arr {
+            guard let id = item["id"] as? String, !id.isEmpty else { continue }
+            if id == "buildkit" { continue }
+            let config = item["configuration"] as? [String: Any] ?? [:]
+            let labels = config["labels"] as? [String: Any] ?? [:]
+            if labels["com.apple.container.plugin"] != nil { continue }
+            let status = item["status"] as? [String: Any] ?? [:]
+            let resources = config["resources"] as? [String: Any] ?? [:]
+            let image = (config["image"] as? [String: Any])?["reference"] as? String ?? ""
+            let memBytes = (resources["memoryInBytes"] as? NSNumber)?.doubleValue ?? 0
+            entries.append(LinuxVMEntry(
+                id: id,
+                image: image,
+                cpus: (resources["cpus"] as? NSNumber)?.intValue ?? 0,
+                memoryMB: memBytes > 0 ? Int(memBytes / 1_048_576.0) : 0,
+                state: status["state"] as? String ?? "stopped"
+            ))
+        }
+        return entries
+    }
+}
+
 final class BridgeServerController: ObservableObject {
     @Published var isRunning = false
     @Published var port: Int = 7740
@@ -373,7 +458,14 @@ final class BridgeServerController: ObservableObject {
     @Published var linuxVMImagePresent: Bool = false
     @Published var linuxVMImage: NSImage? = nil
 
+    // Local Apple container VMs shown in the VMs menu + menu-bar menu
+    @Published var containerVMs: [LinuxVMEntry] = []
+    @Published var vmToggleInFlight: String? = nil
+    private var containerVMRefreshInFlight = false
+    private var vmRefreshTimer: Timer?
+
     var onStateChange: ((Bool) -> Void)?
+    var onVMsChange: (() -> Void)?
 
     private var process: Process?
     private var pollTimer: Timer?
@@ -515,6 +607,11 @@ final class BridgeServerController: ObservableObject {
                     await self?.refreshApprovals()
                 }
             }
+            vmRefreshTimer?.invalidate()
+            vmRefreshTimer = Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { [weak self] _ in
+                Task { @MainActor in await self?.refreshContainerVMs() }
+            }
+            Task { @MainActor in await self.refreshContainerVMs() }
         } catch {
             self.statusCaption = "Failed to start"
             appendLog("ERROR: \(error.localizedDescription)")
@@ -525,6 +622,8 @@ final class BridgeServerController: ObservableObject {
         stopStream()
         pollTimer?.invalidate()
         pollTimer = nil
+        vmRefreshTimer?.invalidate()
+        vmRefreshTimer = nil
         if let proc = process {
             proc.terminate()
             process = nil
@@ -834,6 +933,66 @@ final class BridgeServerController: ObservableObject {
             }
         }
         await refreshLinuxVM()
+    }
+
+    /// Reads local Apple container VMs for the menus and merges the managed
+    /// vzrmcp Linux VM state from the bridge (including "not created").
+    func refreshContainerVMs() async {
+        if containerVMRefreshInFlight { return }
+        containerVMRefreshInFlight = true
+        let listed = await Task.detached(priority: .utility) { ContainerVMCLI.listEntries() }.value
+        let (bridgeUp, managed) = await MainActor.run { (self.isRunning, self.linuxVM) }
+        var merged = listed
+        if bridgeUp {
+            let cliRunning = listed.contains { $0.id == "vzrmcp-linux-vm" && $0.isRunning }
+            let state = (managed.state == "not_created" || managed.state == "stopped") && cliRunning ? "running" : managed.state
+            let entry = LinuxVMEntry(
+                id: "vzrmcp-linux-vm",
+                image: "vzrmcp-linux-vm:latest",
+                cpus: managed.cpus,
+                memoryMB: managed.memoryMB,
+                state: state
+            )
+            if let idx = merged.firstIndex(where: { $0.id == "vzrmcp-linux-vm" }) {
+                merged[idx] = entry
+            } else {
+                merged.insert(entry, at: 0)
+            }
+        }
+        merged.sort { a, b in
+            if a.isRunning != b.isRunning { return a.isRunning && !b.isRunning }
+            if (a.id == "vzrmcp-linux-vm") != (b.id == "vzrmcp-linux-vm") { return a.id == "vzrmcp-linux-vm" }
+            return a.id.localizedCaseInsensitiveCompare(b.id) == .orderedAscending
+        }
+        await MainActor.run {
+            self.containerVMs = merged
+            self.containerVMRefreshInFlight = false
+            self.onVMsChange?()
+        }
+    }
+
+    /// Easy on/off toggle used by both the in-app VMs menu and menu-bar menu.
+    func toggleContainerVM(_ vm: LinuxVMEntry) async {
+        guard vmToggleInFlight == nil, !vm.isBusy else { return }
+        await MainActor.run { self.vmToggleInFlight = vm.id }
+        let bridgeUp = await MainActor.run { self.isRunning }
+        if vm.id == "vzrmcp-linux-vm" && bridgeUp {
+            if vm.isRunning {
+                await stopLinuxVM()
+            } else {
+                await startLinuxVM()
+            }
+        } else {
+            let action = vm.isRunning ? "stop" : "start"
+            let res = await Task.detached(priority: .utility) { ContainerVMCLI.run([action, vm.id]) }.value
+            if res.code != 0 {
+                let detail = res.error.isEmpty ? "container \(action) exited \(res.code)" : res.error
+                await MainActor.run { self.flashToast("VM \(action) failed: \(detail)") }
+            }
+        }
+        await MainActor.run { self.vmToggleInFlight = nil }
+        await refreshContainerVMs()
+        if bridgeUp { await refreshLinuxVM() }
     }
 
     func revealLinuxVMWorkspace() {
@@ -3151,6 +3310,7 @@ struct WatchtowerRootView: View {
     @State private var urlInput = "mesut.uk"
     @FocusState private var paletteFocused: Bool
     @FocusState private var urlFocused: Bool
+    private let vmTicker = Timer.publish(every: 5, on: .main, in: .common).autoconnect()
 
     private var overlayOpen: Bool { showPalette || showURLSheet }
 
@@ -3204,6 +3364,10 @@ struct WatchtowerRootView: View {
         .onChange(of: showURLSheet) { _, open in
             if open { DispatchQueue.main.async { urlFocused = true } }
         }
+        .task { await controller.refreshContainerVMs() }
+        .onReceive(vmTicker) { _ in
+            Task { await controller.refreshContainerVMs() }
+        }
     }
 
     // MARK: Top bar
@@ -3227,6 +3391,7 @@ struct WatchtowerRootView: View {
 
             HStack(spacing: 8) {
                 livePill
+                vmMenu
 
                 Button {
                     showPalette = true
@@ -3305,6 +3470,45 @@ struct WatchtowerRootView: View {
             .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.white.opacity(0.03)))
             .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(WT.line, lineWidth: 1))
         }
+    }
+
+    private var vmMenu: some View {
+        let running = controller.containerVMs.filter { $0.isRunning }.count
+        return Menu {
+            let vms = controller.containerVMs
+            if vms.isEmpty {
+                Button("No VMs found") {}.disabled(true)
+            }
+            ForEach(vms) { vm in
+                Button {
+                    Task { await controller.toggleContainerVM(vm) }
+                } label: {
+                    Label(vm.isBusy ? "\(vm.displayName) — \(vm.statusText)"
+                          : "\(vm.isRunning ? "Turn OFF" : "Turn ON") · \(vm.displayName) (\(vm.statusText))  ·  \(vm.detailText)",
+                          systemImage: vm.isRunning ? "stop.circle" : "play.circle")
+                }
+                .disabled(vm.isBusy || controller.vmToggleInFlight != nil)
+            }
+            Divider()
+            Button("Refresh VMs") {
+                Task { await controller.refreshContainerVMs() }
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "shippingbox")
+                    .font(.system(size: 11, weight: .medium))
+                Text(verbatim: running > 0 ? "VMs · \(running) on" : "VMs")
+                    .font(.system(size: 11.5, weight: .medium))
+            }
+            .foregroundStyle(running > 0 ? WT.amber : WT.text2)
+            .padding(.horizontal, 8)
+            .frame(height: 26)
+            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(WT.line, lineWidth: 1))
+            .contentShape(Rectangle())
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .help("Active VMs — click to turn one on or off")
     }
 
     private var livePill: some View {
@@ -3743,6 +3947,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let controller = BridgeServerController()
     var window: NSWindow?
     var statusItem: NSStatusItem?
+    var vmsMenuTimer: Timer?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
@@ -3768,6 +3973,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         controller.onStateChange = { [weak self] _ in
             self?.refreshMenuBar()
         }
+        controller.onVMsChange = { [weak self] in
+            self?.refreshMenuBar()
+        }
+        vmsMenuTimer?.invalidate()
+        vmsMenuTimer = Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { [weak self] _ in
+            Task { @MainActor in await self?.controller.refreshContainerVMs() }
+        }
+        Task { @MainActor in await controller.refreshContainerVMs() }
 
         let args = CommandLine.arguments
         let autoStart = args.contains("--autostart") || UserDefaults.standard.bool(forKey: "vzrmcp.bridge.autostart")
@@ -3897,6 +4110,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(showItem)
         menu.addItem(.separator())
 
+        // Active VMs submenu: one click toggles each VM on/off (checkbox = On).
+        let runningCount = controller.containerVMs.filter { $0.isRunning }.count
+        let vmsItem = NSMenuItem(title: "VMs (\(runningCount) on)", action: nil, keyEquivalent: "")
+        let vmsMenu = NSMenu(title: "VMs")
+        let vms = controller.containerVMs
+        if vms.isEmpty {
+            let empty = NSMenuItem(title: "No VMs found", action: nil, keyEquivalent: "")
+            empty.isEnabled = false
+            vmsMenu.addItem(empty)
+        }
+        for vm in vms {
+            let title = vm.isBusy ? "\(vm.displayName) — \(vm.statusText)"
+                : "\(vm.isRunning ? "Turn OFF" : "Turn ON") — \(vm.displayName) (\(vm.statusText))  ·  \(vm.detailText)"
+            let item = NSMenuItem(title: title, action: #selector(toggleVMFromMenu(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = vm.id
+            item.state = vm.isRunning ? .on : .off
+            item.isEnabled = !vm.isBusy && controller.vmToggleInFlight == nil
+            vmsMenu.addItem(item)
+        }
+        vmsMenu.addItem(.separator())
+        let refreshVMsItem = NSMenuItem(title: "Refresh VMs", action: #selector(refreshVMsFromMenu), keyEquivalent: "")
+        refreshVMsItem.target = self
+        vmsMenu.addItem(refreshVMsItem)
+        vmsItem.submenu = vmsMenu
+        menu.addItem(vmsItem)
+        menu.addItem(.separator())
+
         let quitItem = NSMenuItem(title: "Quit vzrmcp", action: #selector(quitApp), keyEquivalent: "q")
         quitItem.target = self
         menu.addItem(quitItem)
@@ -3904,6 +4145,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func toggleFromMenu() { controller.toggle() }
+
+    @objc private func toggleVMFromMenu(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String,
+              let vm = controller.containerVMs.first(where: { $0.id == id }) else { return }
+        Task { @MainActor in
+            await controller.toggleContainerVM(vm)
+            self.refreshMenuBar()
+        }
+    }
+
+    @objc private func refreshVMsFromMenu() {
+        Task { @MainActor in
+            await controller.refreshContainerVMs()
+            self.refreshMenuBar()
+        }
+    }
 
     @objc private func showWindow() {
         window?.makeKeyAndOrderFront(nil)
