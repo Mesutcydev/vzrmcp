@@ -10,13 +10,13 @@
 
 > **New to developer tools?** Start with the plain-English, zero-jargon walkthrough: **[How to Use vzrmcp (Step-by-Step Guide)](docs/HOW_TO_USE.md)**.
 
-## Downloads (`v0.6.0`)
+## Downloads (`v0.7.0`)
 
 | Download | Platform | What's Inside |
 | :--- | :--- | :--- |
 | **[`Vezir-sideload-universal-1.0-81.ipa`](https://github.com/Mesutcydev/vzrmcp/releases/download/v0.2.0/Vezir-sideload-universal-1.0-81.ipa)** | **iOS 27+ (Sideload)** | Clean universal IPA (no restricted entitlements, 1 App ID, no ExtensionKit issues) — works with AltStore, SideStore, Sideloadly, Feather & Free Apple IDs |
-| **[`vzrmcp-macOS-v0.6.0.zip`](https://github.com/Mesutcydev/vzrmcp/releases/download/v0.6.0/vzrmcp-macOS-v0.6.0.zip)** | macOS 15+ (Apple Silicon) | Ready-to-run `vzrmcp.app` — **Watchtower UI** with a **VM** page: a Linux VM sandbox in an Apple container (no Docker) with a Python 3.12 shell and headless Chromium, driven by Vezir's models over MCP, event feed, live phone stage, Guard approval queue, ⌘K command palette, ON/OFF bridge, CoreDevice + iPhone Mirroring + Simulator drivers, QR pairing & Menu Bar |
-| **[`SHA256SUMS.txt`](https://github.com/Mesutcydev/vzrmcp/releases/download/v0.6.0/SHA256SUMS.txt)** | All | SHA-256 verification checksums |
+| **[`vzrmcp-macOS-v0.7.0.zip`](https://github.com/Mesutcydev/vzrmcp/releases/download/v0.7.0/vzrmcp-macOS-v0.7.0.zip)** | macOS 15+ (Apple Silicon) | Ready-to-run `vzrmcp.app` — **Watchtower UI** with a **VM** page: a Linux VM sandbox in an Apple container (no Docker) with a Python 3.12 shell and headless Chromium, driven by Vezir's models over MCP, event feed, live phone stage, Guard approval queue, ⌘K command palette, ON/OFF bridge, CoreDevice + iPhone Mirroring + Simulator drivers, QR pairing & Menu Bar |
+| **[`SHA256SUMS.txt`](https://github.com/Mesutcydev/vzrmcp/releases/download/v0.7.0/SHA256SUMS.txt)** | All | SHA-256 verification checksums |
 
 
 ![vzrmcp macOS app — Watchtower UI](docs/screenshots/watchtower.jpg)
