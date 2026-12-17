@@ -7,6 +7,9 @@
 //! MCP tools, and the macOS app shows its browser screen and command history.
 //! Nothing here needs external Rust crates.
 
+use std::collections::BTreeMap;
+use std::env;
+use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -30,6 +33,9 @@ pub const MAX_TIMEOUT_S: u64 = 120;
 pub const MAX_OUTPUT_BYTES: usize = 24_000;
 pub const MAX_FILE_BYTES: usize = 200_000;
 pub const HISTORY_LIMIT: usize = 8;
+pub const DEFAULT_IDLE_TIMEOUT_S: u64 = 1200;
+pub const DEFAULT_CONTROL_TTL_S: u64 = 120;
+pub const PREBUILT_IMAGE_TAR: &str = "linux-vm-image.tar";
 
 const DOCKERFILE: &str = include_str!("../assets/linux_vm/Dockerfile");
 const BRIDGE_PY: &str = include_str!("../assets/linux_vm/browser_bridge.py");
@@ -81,6 +87,14 @@ pub struct LinuxVmHost {
     /// clients polling the preview card only refetch the screenshot when the
     /// page could have changed.
     screen_rev: Mutex<u64>,
+    cpus: u32,
+    memory_mb: u64,
+    idle_timeout_s: u64,
+    control_ttl_s: u64,
+    last_activity: Mutex<Instant>,
+    /// Resized/transcoded preview variants (JPEG/PNG) keyed by size/format.
+    screen_variants: Mutex<BTreeMap<String, (Vec<u8>, Instant, &'static str)>>,
+    control: Mutex<Option<(String, Instant)>>,
 }
 
 impl LinuxVmHost {
@@ -90,6 +104,10 @@ impl LinuxVmHost {
 
     pub fn with_options(vm_dir: PathBuf, bridge_port: u16, container_bin: Option<PathBuf>) -> Self {
         let workspace = vm_dir.join("workspace");
+        let cpus = env_u64("VZRMCP_VM_CPUS").map(|v| v.clamp(1, 8) as u32).unwrap_or(DEFAULT_CPUS);
+        let memory_mb = env_u64("VZRMCP_VM_MEMORY_MB").map(|v| v.clamp(256, 16_384)).unwrap_or(DEFAULT_MEMORY_MB);
+        let idle_timeout_s = env_u64("VZRMCP_VM_IDLE_SECS").unwrap_or(DEFAULT_IDLE_TIMEOUT_S);
+        let control_ttl_s = env_u64("VZRMCP_VM_CONTROL_TTL").unwrap_or(DEFAULT_CONTROL_TTL_S).clamp(15, 600);
         let host = Self {
             vm_dir,
             workspace,
@@ -99,6 +117,13 @@ impl LinuxVmHost {
             history: Mutex::new(Vec::new()),
             screen: Mutex::new(None),
             screen_rev: Mutex::new(0),
+            cpus,
+            memory_mb,
+            idle_timeout_s,
+            control_ttl_s,
+            last_activity: Mutex::new(Instant::now()),
+            screen_variants: Mutex::new(BTreeMap::new()),
+            control: Mutex::new(None),
         };
         let loaded = host.load_history();
         *host.history.lock().unwrap() = loaded;
@@ -107,6 +132,66 @@ impl LinuxVmHost {
 
     fn history_path(&self) -> PathBuf {
         self.vm_dir.join("history.json")
+    }
+
+    fn audit_path(&self) -> PathBuf {
+        self.vm_dir.join("audit.jsonl")
+    }
+
+    fn touch(&self) {
+        *self.last_activity.lock().unwrap() = Instant::now();
+    }
+
+    fn maybe_idle_stop(&self) {
+        if self.idle_timeout_s == 0 || !self.container_running() {
+            return;
+        }
+        if self.last_activity.lock().unwrap().elapsed() < Duration::from_secs(self.idle_timeout_s) {
+            return;
+        }
+        if let Ok(bin) = self.container() {
+            let _ = Command::new(bin)
+                .args(["stop", CONTAINER_NAME])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+        if let Ok(mut s) = self.screen.lock() { *s = None; }
+        if let Ok(mut v) = self.screen_variants.lock() { v.clear(); }
+        *self.activity.lock().unwrap() = Activity::Idle;
+        self.append_audit("lifecycle", "auto-stop idle", None, 0, false, true,
+            &format!("Stopped the Linux VM after {}s without activity.", self.idle_timeout_s));
+        self.touch();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn append_audit(&self, source: &str, command: &str, exit_code: Option<i32>, duration_ms: u64,
+                    timed_out: bool, ok: bool, detail: &str) {
+        let _ = fs::create_dir_all(&self.vm_dir);
+        let entry = JsonValue::object(vec![
+            ("at", JsonValue::Number(now_secs())),
+            ("source", JsonValue::String(source.to_string())),
+            ("command", JsonValue::String(truncate_chars(command, 400))),
+            ("exit_code", exit_code.map(|c| JsonValue::Number(c as f64)).unwrap_or(JsonValue::Null)),
+            ("duration_ms", JsonValue::Number(duration_ms as f64)),
+            ("timed_out", JsonValue::Bool(timed_out)),
+            ("ok", JsonValue::Bool(ok)),
+            ("detail", JsonValue::String(truncate_chars(detail, 500))),
+        ]);
+        if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(self.audit_path()) {
+            let _ = writeln!(file, "{}", entry.to_json_string());
+        }
+    }
+
+    pub fn audit_lifecycle(&self, event: &str, ok: bool, detail: &str) {
+        self.append_audit("lifecycle", event, None, 0, false, ok, detail);
+    }
+
+    fn bump_screen(&self) {
+        if let Ok(mut s) = self.screen.lock() { *s = None; }
+        if let Ok(mut v) = self.screen_variants.lock() { v.clear(); }
+        if let Ok(mut rev) = self.screen_rev.lock() { *rev = now_millis(); }
+        self.touch();
     }
 
     /// Recent commands survive a bridge restart so the VM page and Vezir's
@@ -215,6 +300,7 @@ impl LinuxVmHost {
     // MARK: - Status
 
     pub fn status_json(&self) -> JsonValue {
+        self.maybe_idle_stop();
         let running = self.container_running();
         let health = if running { self.bridge_health() } else { None };
         let browser_ready = health.is_some();
@@ -284,8 +370,8 @@ impl LinuxVmHost {
             ("os", JsonValue::String("Linux arm64 · Debian (Python 3.12)".into())),
             ("runtime", JsonValue::String("Apple container".into())),
             ("image", JsonValue::String(IMAGE_TAG.into())),
-            ("cpus", JsonValue::Number(DEFAULT_CPUS as f64)),
-            ("memory_mb", JsonValue::Number(DEFAULT_MEMORY_MB as f64)),
+            ("cpus", JsonValue::Number(self.cpus as f64)),
+            ("memory_mb", JsonValue::Number(self.memory_mb as f64)),
             ("browser", JsonValue::String("Chromium headless · Playwright".into())),
             ("browser_ready", JsonValue::Bool(browser_ready)),
             ("browser_url", JsonValue::String(browser_url)),
@@ -295,6 +381,8 @@ impl LinuxVmHost {
             ("workspace_path", JsonValue::String(WORKSPACE_MOUNT.into())),
             ("workspace_host", JsonValue::String(self.workspace.display().to_string())),
             ("history", JsonValue::Array(history)),
+            ("idle_timeout_s", JsonValue::Number(self.idle_timeout_s as f64)),
+            ("control_ttl_s", JsonValue::Number(self.control_ttl_s as f64)),
         ]);
 
         JsonValue::object(vec![
@@ -320,6 +408,34 @@ impl LinuxVmHost {
             (
                 "tools",
                 JsonValue::Array(TOOL_NAMES.iter().map(|t| JsonValue::String((*t).into())).collect()),
+            ),
+            (
+                "policy",
+                JsonValue::object(vec![
+                    ("classification", JsonValue::String("workspace-sandbox".into())),
+                    ("workspace_path", JsonValue::String(WORKSPACE_MOUNT.into())),
+                    ("reserved_paths", JsonValue::Array(vec![JsonValue::String(".vzrmcp".into())])),
+                    ("audit_log", JsonValue::String(self.audit_path().display().to_string())),
+                    (
+                        "tool_classes",
+                        JsonValue::object(vec![
+                            ("vm_status", JsonValue::String("read".into())),
+                            ("vm_start", JsonValue::String("lifecycle".into())),
+                            ("vm_stop", JsonValue::String("lifecycle".into())),
+                            ("vm_exec", JsonValue::String("execute".into())),
+                            ("vm_read_file", JsonValue::String("read".into())),
+                            ("vm_write_file", JsonValue::String("workspace-write".into())),
+                            ("vm_list_files", JsonValue::String("read".into())),
+                            ("browser_open", JsonValue::String("network".into())),
+                            ("browser_read", JsonValue::String("read".into())),
+                            ("browser_click", JsonValue::String("interactive-write".into())),
+                            ("browser_type", JsonValue::String("interactive-write".into())),
+                            ("browser_scroll", JsonValue::String("read".into())),
+                            ("browser_eval", JsonValue::String("code-eval".into())),
+                            ("vm_task", JsonValue::String("composite".into())),
+                        ]),
+                    ),
+                ]),
             ),
             (
                 "hint",
@@ -416,6 +532,8 @@ impl LinuxVmHost {
         if let Ok(mut s) = self.screen.lock() {
             *s = None;
         }
+        if let Ok(mut v) = self.screen_variants.lock() { v.clear(); }
+        if let Ok(mut c) = self.control.lock() { *c = None; }
         let mut status = self.status_json();
         attach(&mut status, "action", JsonValue::String("stop".into()));
         attach(&mut status, "message", JsonValue::String(message));
@@ -432,6 +550,18 @@ impl LinuxVmHost {
     }
 
     fn build_image_then_launch(self: &Arc<Self>, log: &Path) {
+        // Prefer a prebuilt OCI image tar (bundled/prefetched) over a network build.
+        if self.load_prebuilt_image(log) {
+            self.audit_lifecycle("vm.image.load", true, &format!("Loaded prebuilt image from {}", self.image_tar_path().display()));
+            match self.launch() {
+                Ok(()) => {
+                    *self.activity.lock().unwrap() = Activity::Idle;
+                    self.touch();
+                }
+                Err(message) => *self.activity.lock().unwrap() = Activity::Failed { message },
+            }
+            return;
+        }
         match self.build_image(log) {
             Ok(()) => {
                 *self.activity.lock().unwrap() = Activity::Idle;
@@ -459,8 +589,8 @@ impl LinuxVmHost {
             "-t",
             IMAGE_TAG,
             "-f",
-            "Dockerfile",
         ])
+        .arg(self.vm_dir.join("Dockerfile"))
         .arg(&self.vm_dir)
         .stdin(Stdio::null());
         if let Some(f) = out_file.take() {
@@ -494,8 +624,8 @@ impl LinuxVmHost {
             .status();
         let mount = format!("type=bind,source={},target={}", self.workspace.display(), WORKSPACE_MOUNT);
         let publish = format!("127.0.0.1:{}:{}", self.bridge_port, self.bridge_port);
-        let cpus = DEFAULT_CPUS.to_string();
-        let mem = format!("{}M", DEFAULT_MEMORY_MB);
+        let cpus = self.cpus.to_string();
+        let mem = format!("{}M", self.memory_mb);
         let out = Command::new(bin)
             .args([
                 "run", "-d", "--rm", "--platform", "linux/arm64", "--name", CONTAINER_NAME, "-c", &cpus,
@@ -523,6 +653,8 @@ impl LinuxVmHost {
 
     #[allow(clippy::too_many_arguments)]
     fn record(&self, source: &str, command: &str, exit_code: Option<i32>, duration_ms: u64, timed_out: bool, ok: bool, output: &str) {
+        self.append_audit(source, command, exit_code, duration_ms, timed_out, ok, output);
+        self.touch();
         let mut h = self.history.lock().unwrap();
         h.insert(
             0,
@@ -553,6 +685,11 @@ impl LinuxVmHost {
         if !self.container_running() {
             return error("The Linux VM is not running. Call vm_start first.");
         }
+        if command.contains(".vzrmcp") {
+            self.record("shell", &command, None, 0, false, false, "Reserved path blocked");
+            return error("The .vzrmcp helper folder is reserved for vzrmcp; run commands outside it.");
+        }
+        self.touch();
         let timeout_s = args
             .get("timeout_s")
             .and_then(|v| v.as_u64())
@@ -608,6 +745,7 @@ impl LinuxVmHost {
             Ok(_) => return error("path is required"),
             Err(e) => return error(&e),
         };
+        if reserved_rel(&rel) { return error("The .vzrmcp helper folder is reserved for vzrmcp."); }
         let content = args.get("content").and_then(|v| v.as_str()).unwrap_or("");
         if content.len() > MAX_FILE_BYTES {
             return error("content is larger than 200 KB; write less at a time");
@@ -638,6 +776,7 @@ impl LinuxVmHost {
             Ok(_) => return error("path is required"),
             Err(e) => return error(&e),
         };
+        if reserved_rel(&rel) { return error("The .vzrmcp helper folder is reserved for vzrmcp."); }
         let target = self.workspace.join(&rel);
         match fs::read(&target) {
             Ok(bytes) => {
@@ -662,6 +801,7 @@ impl LinuxVmHost {
             Ok(p) => p,
             Err(e) => return error(&e),
         };
+        if reserved_rel(&rel) { return error("The .vzrmcp helper folder is reserved for vzrmcp."); }
         let root = if rel.as_os_str().is_empty() { self.workspace.clone() } else { self.workspace.join(&rel) };
         if !root.exists() {
             return error(&format!("No such folder: /workspace/{}", rel.display()));
@@ -731,6 +871,7 @@ impl LinuxVmHost {
         if !self.container_running() {
             return error("The Linux VM is not running. Call vm_start first.");
         }
+        self.touch();
         let path = format!("/{}", action);
         let payload = args_bare_object(args);
         match http_post_json(self.bridge_port, &path, &payload.to_json_string()) {
@@ -750,13 +891,8 @@ impl LinuxVmHost {
                 };
                 if action != "screenshot" {
                     self.record("browser", &label, None, 0, false, ok, &summary);
-                    if ok && (action == "open" || action == "click" || action == "type" || action == "back" || action == "reload" || action == "scroll" || action == "eval") {
-                        if let Ok(mut s) = self.screen.lock() {
-                            *s = None;
-                        }
-                        if let Ok(mut rev) = self.screen_rev.lock() {
-                            *rev = now_millis();
-                        }
+                    if ok && (action == "open" || action == "click" || action == "type" || action == "back" || action == "reload" || action == "scroll" || action == "eval" || action == "tap" || action == "key" || action == "type_keys") {
+                        self.bump_screen();
                     }
                 }
                 value
@@ -771,6 +907,7 @@ impl LinuxVmHost {
         if !self.container_running() {
             return None;
         }
+        self.touch();
         {
             let cached = self.screen.lock().unwrap();
             if let Some((bytes, at)) = cached.as_ref() {
@@ -785,11 +922,201 @@ impl LinuxVmHost {
         }
         let mut cached = self.screen.lock().unwrap();
         *cached = Some((body.clone(), Instant::now()));
+        if let Ok(mut variants) = self.screen_variants.lock() {
+            variants.clear();
+        }
         Some(body)
+    }
+
+    /// Preview-sized/transcoded screen. PNG is returned untouched when no size
+    /// is requested; otherwise `sips` resizes and optionally transcodes to JPEG
+    /// (the macOS-only helper). Variants are cached for the same 450ms window.
+    pub fn screen_image(&self, width: Option<u32>, height: Option<u32>, format: &str)
+        -> Result<Option<(Vec<u8>, &'static str)>, String>
+    {
+        let requested = format.trim().to_ascii_lowercase();
+        let jpeg = matches!(requested.as_str(), "jpeg" | "jpg" | "webp" | "");
+        let png = matches!(requested.as_str(), "png");
+        if !jpeg && !png {
+            return Err(format!("Unsupported screen format '{format}' (use png or jpeg)."));
+        }
+        let max_dim = width.or(height).map(|v| v.clamp(64, 1920));
+        let use_jpeg = jpeg && requested != "";
+        if !use_jpeg && max_dim.is_none() {
+            return Ok(self.screen_png().map(|bytes| (bytes, "image/png")));
+        }
+        let format_key = if use_jpeg { "jpeg" } else { "png" };
+        let content_type: &'static str = if use_jpeg { "image/jpeg" } else { "image/png" };
+        let rev = *self.screen_rev.lock().unwrap();
+        let key = format!("{format_key}:{}:{rev}", max_dim.unwrap_or(0));
+        {
+            let cache = self.screen_variants.lock().unwrap();
+            if let Some((bytes, at, ct)) = cache.get(&key) {
+                if at.elapsed() < Duration::from_millis(450) {
+                    return Ok(Some((bytes.clone(), *ct)));
+                }
+            }
+        }
+        let Some(source) = self.screen_png() else {
+            return Ok(None);
+        };
+        let converted = convert_with_sips(&source, max_dim, format_key)?;
+        self.screen_variants.lock().unwrap().insert(key, (converted.clone(), Instant::now(), content_type));
+        Ok(Some((converted, content_type)))
+    }
+
+    /// Issues a short-lived, time-boxed token for user-driven browser input.
+    pub fn control_token(&self, requested_ttl: Option<u64>) -> JsonValue {
+        let ttl = requested_ttl.unwrap_or(self.control_ttl_s).clamp(15, 600);
+        let token = random_hex(16);
+        *self.control.lock().unwrap() = Some((token.clone(), Instant::now() + Duration::from_secs(ttl)));
+        self.touch();
+        self.append_audit("control", "token issued", None, 0, false, true, &format!("Browser input token valid for {ttl}s"));
+        JsonValue::object(vec![
+            ("ok", JsonValue::Bool(true)),
+            ("token", JsonValue::String(token)),
+            ("expires_in", JsonValue::Number(ttl as f64)),
+            ("scope", JsonValue::String("vm-browser-input".into())),
+        ])
+    }
+
+    /// Validates the time-boxed token and forwards one user gesture to the VM's
+    /// browser bridge (`tap`, `scroll`, `type`, `key`, `back`, `reload`).
+    pub fn control_input(&self, args: &JsonValue) -> JsonValue {
+        if !self.container_running() {
+            return error("The Linux VM is not running. Call vm_start first.");
+        }
+        let token = args.get("token").and_then(|v| v.as_str()).unwrap_or("");
+        let valid = {
+            let guard = self.control.lock().unwrap();
+            matches!(guard.as_ref(), Some((expected, expires)) if *expires > Instant::now() && expected == token && !token.is_empty())
+        };
+        if !valid {
+            return error("Control token is missing or expired. Take control of the Linux VM again.");
+        }
+        let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("");
+        let (path, body, label): (&str, JsonValue, String) = match action {
+            "tap" => {
+                let x = args.get("x").and_then(|v| v.as_f64()).unwrap_or(500.0).clamp(0.0, 1000.0);
+                let y = args.get("y").and_then(|v| v.as_f64()).unwrap_or(500.0).clamp(0.0, 1000.0);
+                ("/tap", JsonValue::object(vec![("x", JsonValue::Number(x)), ("y", JsonValue::Number(y))]),
+                 format!("tap ({x:.0}, {y:.0})"))
+            }
+            "scroll" => {
+                let dy = args.get("dy").and_then(|v| v.as_f64()).unwrap_or(0.0).clamp(-4000.0, 4000.0) as i64;
+                ("/scroll", JsonValue::object(vec![("dy", JsonValue::Number(dy as f64))]), format!("scroll {dy}px"))
+            }
+            "type" => {
+                let text = args.get("text").and_then(|v| v.as_str()).unwrap_or("");
+                let clipped: String = text.chars().take(2000).collect();
+                if clipped.is_empty() { return error("text is required for control type"); }
+                ("/type_keys", JsonValue::object(vec![("text", JsonValue::String(clipped.clone()))]), format!("type {} chars", clipped.chars().count()))
+            }
+            "key" => {
+                let key = args.get("key").and_then(|v| v.as_str()).unwrap_or("");
+                let allowed = ["Enter", "Backspace", "Tab", "Escape", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End"];
+                if !allowed.contains(&key) {
+                    return error("key must be Enter, Backspace, Tab, Escape, ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Home or End");
+                }
+                ("/key", JsonValue::object(vec![("key", JsonValue::String(key.to_string()))]), format!("key {key}"))
+            }
+            "back" => ("/back", JsonValue::object(vec![]), "browser back".to_string()),
+            "reload" => ("/reload", JsonValue::object(vec![]), "browser reload".to_string()),
+            _ => return error("action must be tap, scroll, type, key, back or reload"),
+        };
+        match http_post_json(self.bridge_port, path, &body.to_json_string()) {
+            Ok(value) => {
+                let ok = value.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+                if ok { self.bump_screen(); }
+                self.record("control", &label, None, 0, false, ok,
+                    value.get("detail").and_then(|v| v.as_str()).unwrap_or(""));
+                value
+            }
+            Err(e) => {
+                self.record("control", &label, None, 0, false, false, &e);
+                error(&e)
+            }
+        }
+    }
+
+    fn image_tar_path(&self) -> PathBuf {
+        if let Ok(path) = env::var("VZRMCP_VM_IMAGE_TAR") {
+            if !path.trim().is_empty() { return PathBuf::from(path); }
+        }
+        self.vm_dir.join(PREBUILT_IMAGE_TAR)
+    }
+
+    fn load_prebuilt_image(&self, log: &Path) -> bool {
+        if self.image_present() { return true; }
+        let tar = self.image_tar_path();
+        if !tar.is_file() { return false; }
+        let Ok(bin) = self.container() else { return false; };
+        let err_log = OpenOptions::new().create(true).write(true).truncate(true).open(log).ok();
+        let out = Command::new(bin)
+            .args(["image", "load", "--input"])
+            .arg(&tar)
+            .stdout(Stdio::null())
+            .stderr(err_log.map(Stdio::from).unwrap_or_else(Stdio::null))
+            .status();
+        out.map(|s| s.success()).unwrap_or(false) && self.image_present()
     }
 }
 
 // MARK: - Helpers
+
+fn env_u64(name: &str) -> Option<u64> {
+    env::var(name).ok().and_then(|v| v.trim().parse::<u64>().ok())
+}
+
+fn reserved_rel(rel: &Path) -> bool {
+    rel.components().any(|component| component.as_os_str() == OsStr::new(".vzrmcp"))
+}
+
+fn random_hex(bytes: usize) -> String {
+    let mut buf = vec![0u8; bytes];
+    let filled = OpenOptions::new()
+        .read(true)
+        .open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut buf))
+        .is_ok();
+    if !filled {
+        let seed = format!("{}-{}-{}", now_millis(), std::process::id(), now_secs());
+        let mut hasher = seed.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3));
+        for slot in buf.iter_mut() {
+            hasher ^= hasher >> 13;
+            hasher = hasher.wrapping_mul(0x100000001b3);
+            *slot = (hasher & 0xff) as u8;
+        }
+    }
+    buf.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn convert_with_sips(source: &[u8], max_dim: Option<u32>, format: &str) -> Result<Vec<u8>, String> {
+    let stamp = now_millis();
+    let dir = env::temp_dir();
+    let input = dir.join(format!("vzrmcp-vm-screen-{}-{}.png", std::process::id(), stamp));
+    let ext = if format == "jpeg" { "jpg" } else { "png" };
+    let output = dir.join(format!("vzrmcp-vm-screen-{}-{}.{}", std::process::id(), stamp, ext));
+    fs::write(&input, source).map_err(|e| format!("Couldn't stage the VM screenshot: {e}"))?;
+    let mut cmd = Command::new("sips");
+    if let Some(dim) = max_dim {
+        cmd.args(["-Z", &dim.clamp(64, 1920).to_string()]);
+    }
+    cmd.args(["-s", "format", if format == "jpeg" { "jpeg" } else { "png" }]);
+    if format == "jpeg" {
+        cmd.args(["-s", "formatOptions", "70"]);
+    }
+    cmd.arg(&input).arg("--out").arg(&output);
+    let result = cmd.output().map_err(|e| format!("Couldn't run sips for the VM screenshot: {e}"))?;
+    let bytes = if result.status.success() {
+        fs::read(&output).map_err(|e| format!("Couldn't read the resized VM screenshot: {e}"))
+    } else {
+        Err(format!("sips could not resize the VM screenshot: {}", String::from_utf8_lossy(&result.stderr).trim()))
+    };
+    let _ = fs::remove_file(&input);
+    let _ = fs::remove_file(&output);
+    bytes
+}
 
 fn attach(status: &mut JsonValue, key: &str, value: JsonValue) {
     if let JsonValue::Object(map) = status {

@@ -96,3 +96,14 @@ Inside the **Console** screen, each box drawn over the iPhone has a color that t
 | Remote (Wi-Fi) REST calls return 401 | All `/api/v1/*` routes now require the Bearer token from non-loopback clients. Pass `Authorization: Bearer <token>` (Vezir's live preview does this automatically); the Mac's own desktop app and web console on 127.0.0.1 are exempt. |
 | You want to replay a task | Ask Vezir to save it with `phone_recipe_save` (or call the tool) and later run it with `phone_recipe_run`; `phone_recipe_list` shows saved recipes. |
 | Want to stop everything immediately? | Flip the top-right toggle to **OFF** or quit **vzrmcp** — the background server stops immediately. |
+
+
+---
+
+## Linux VM preview, guide and control (v0.5.0 / Vezir 1.0 build 98+)
+
+Ask Vezir to start the Linux VM or use the vzrmcp **VM** page on the Mac. While a VM tool runs, Vezir's preview card above the composer shows the VM's Chromium screen (a compact 480 px JPEG thumbnail refreshed with ETag/304 requests). Tap the card to expand, and open it full-screen to fetch the crisp 1280 px PNG.
+
+In full-screen VM preview, **Control** asks for confirmation and then gives a short-lived (two-minute) remote for that browser only: tap or drag the page to click/scroll, type in the field, and use Enter, Backspace, Back, Reload. Control ends when you press **Done**, close the sheet, background the app or let the timer run out. Never type passwords or payment details — the server audits every gesture and stops accepting the token at expiry.
+
+MCP clients can read the same guidance programmatically: `prompts/list` offers `linux_vm_guide` and one prompt per saved phone recipe; `resources/list` exposes `vzrmcp://linux-vm/status`, `vzrmcp://linux-vm/guide`, `vzrmcp://linux-vm/screen` and `vzrmcp://phone/recipes`. `vm_task` runs an ordered VM plan in one tool call. On the Mac, `scripts/build-linux-vm-image.sh` saves a prebuilt image tar for fast first starts, and `VZRMCP_VM_CPUS`, `VZRMCP_VM_MEMORY_MB`, `VZRMCP_VM_IDLE_SECS` and `VZRMCP_VM_CONTROL_TTL` tune resources, idle auto-stop and control expiry.

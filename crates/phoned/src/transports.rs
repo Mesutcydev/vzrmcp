@@ -5,8 +5,9 @@
 //! - VirtualDemoTransport: Deterministic built-in demo phone for offline testing & CI
 
 use std::env;
-use std::path::PathBuf;
-use std::process::Command;
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -96,6 +97,82 @@ pub fn find_pymobiledevice3() -> Option<PathBuf> {
     None
 }
 
+struct HidWorker {
+    child: Child,
+    stdin: std::process::ChildStdin,
+    stdout: BufReader<ChildStdout>,
+}
+
+static HID_WORKER: OnceLock<Mutex<Option<HidWorker>>> = OnceLock::new();
+
+fn pym3_python(bin: &Path) -> Option<PathBuf> {
+    let first = std::fs::read_to_string(bin).ok()?.lines().next()?.trim().to_string();
+    let shebang = first.strip_prefix("#!")?.trim();
+    let interpreter = shebang.split_whitespace().next()?;
+    let path = PathBuf::from(interpreter);
+    if path.is_file() && interpreter.contains("python") { Some(path) } else { None }
+}
+
+/// Sends one JSON-line command to the warm CoreDevice HID worker, spawning it
+/// lazily. Returns Err so callers can fall back to the one-shot CLI path.
+fn run_hid_worker(request: &str) -> Result<(), String> {
+    let slot = HID_WORKER.get_or_init(|| Mutex::new(None));
+    let mut guard = slot.lock().unwrap();
+    let mut needs_spawn = guard.is_none();
+    if !needs_spawn {
+        if let Some(worker) = guard.as_mut() {
+            if let Ok(Some(status)) = worker.child.try_wait() {
+                if status.code().is_some() || status.success() { needs_spawn = true; }
+            }
+        }
+    }
+    if needs_spawn {
+        *guard = None;
+        let bin = find_pymobiledevice3().ok_or_else(|| "pymobiledevice3 not found".to_string())?;
+        let python = pym3_python(&bin).ok_or_else(|| "pymobiledevice3 python not found".to_string())?;
+        let script = env::temp_dir().join(format!("vzrmcp-hid-worker-{}.py", std::process::id()));
+        std::fs::write(&script, include_str!("../assets/hid_worker.py"))
+            .map_err(|e| format!("Couldn't write the HID worker script: {e}"))?;
+        let mut child = Command::new(&python)
+            .arg(&script)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("Couldn't start the HID worker: {e}"))?;
+        let stdin = child.stdin.take().ok_or_else(|| "HID worker has no stdin".to_string())?;
+        let stdout = child.stdout.take().ok_or_else(|| "HID worker has no stdout".to_string())?;
+        let mut reader = BufReader::new(stdout);
+        let mut ready = String::new();
+        reader.read_line(&mut ready).map_err(|e| format!("HID worker did not start: {e}"))?;
+        if !ready.contains("\"ready\": true") && !ready.contains("\"ready\":true") {
+            let _ = child.kill();
+            return Err(format!("HID worker did not become ready: {}", ready.trim()));
+        }
+        *guard = Some(HidWorker { child, stdin, stdout: reader });
+    }
+    let response = {
+        let Some(worker) = guard.as_mut() else { return Err("HID worker missing".into()); };
+        if let Err(e) = writeln!(worker.stdin, "{request}").and_then(|_| worker.stdin.flush()) {
+            return Err(format!("HID worker write failed: {e}"));
+        }
+        let mut line = String::new();
+        match worker.stdout.read_line(&mut line) {
+            Ok(0) => return Err("HID worker closed".into()),
+            Ok(_) => line,
+            Err(e) => return Err(format!("HID worker read failed: {e}")),
+        }
+    };
+    if response.contains("\"ok\": true") || response.contains("\"ok\":true") {
+        Ok(())
+    } else {
+        if let Some(mut worker) = guard.take() {
+            let _ = worker.child.kill();
+        }
+        Err(format!("HID worker error: {}", response.trim()))
+    }
+}
+
 fn run_pym3(args: &[String], label: &str) -> Result<String, TransportError> {
     let bin = find_pymobiledevice3().ok_or_else(|| {
         TransportError::NotConnected(
@@ -139,11 +216,14 @@ fn run_pym3_coredevice(
     match action {
         ActionCommand::Tap { target } => {
             let (x, y) = resolve_target_point(target, latest)?;
-            let args = vec![
-                arg("developer"), arg("core-device"), arg("hid"), arg("tap"),
-                norm_to_unit(x), norm_to_unit(y),
-            ];
-            run_pym3(&args, "CoreDevice tap")?;
+            let warm = format!("{{\"op\":\"tap\",\"x\":{},\"y\":{},\"hold\":0.05}}", norm_to_unit(x), norm_to_unit(y));
+            if run_hid_worker(&warm).is_err() {
+                let args = vec![
+                    arg("developer"), arg("core-device"), arg("hid"), arg("tap"),
+                    norm_to_unit(x), norm_to_unit(y),
+                ];
+                run_pym3(&args, "CoreDevice tap")?;
+            }
             Ok(Some(ActionOutcome {
                 ok: true,
                 message: format!("Tapped ({x}, {y}) on physical iPhone via CoreDevice HID."),
@@ -153,11 +233,14 @@ fn run_pym3_coredevice(
         ActionCommand::LongPress { target, duration_ms } => {
             let (x, y) = resolve_target_point(target, latest)?;
             let hold = format!("{:.2}", (*duration_ms as f64 / 1000.0).clamp(0.05, 5.0));
-            let args = vec![
-                arg("developer"), arg("core-device"), arg("hid"), arg("tap"),
-                arg("--hold"), hold, norm_to_unit(x), norm_to_unit(y),
-            ];
-            run_pym3(&args, "CoreDevice long press")?;
+            let warm = format!("{{\"op\":\"tap\",\"x\":{},\"y\":{},\"hold\":{hold}}}", norm_to_unit(x), norm_to_unit(y));
+            if run_hid_worker(&warm).is_err() {
+                let args = vec![
+                    arg("developer"), arg("core-device"), arg("hid"), arg("tap"),
+                    arg("--hold"), hold.clone(), norm_to_unit(x), norm_to_unit(y),
+                ];
+                run_pym3(&args, "CoreDevice long press")?;
+            }
             Ok(Some(ActionOutcome {
                 ok: true,
                 message: format!("Long-pressed ({x}, {y}) for {duration_ms}ms."),
@@ -166,13 +249,18 @@ fn run_pym3_coredevice(
         }
         ActionCommand::Swipe { from_x, from_y, to_x, to_y, duration_ms } => {
             let secs = format!("{:.2}", (*duration_ms as f64 / 1000.0).clamp(0.05, 3.0));
-            let args = vec![
-                arg("developer"), arg("core-device"), arg("hid"), arg("drag"),
-                arg("--duration"), secs,
-                norm_to_unit(*from_x), norm_to_unit(*from_y),
-                norm_to_unit(*to_x), norm_to_unit(*to_y),
-            ];
-            run_pym3(&args, "CoreDevice swipe")?;
+            let warm = format!(
+                "{{\"op\":\"drag\",\"x1\":{},\"y1\":{},\"x2\":{},\"y2\":{},\"duration\":{secs}}}",
+                norm_to_unit(*from_x), norm_to_unit(*from_y), norm_to_unit(*to_x), norm_to_unit(*to_y)
+            );
+            if run_hid_worker(&warm).is_err() {
+                let args = vec![
+                    arg("developer"), arg("core-device"), arg("hid"), arg("drag"),
+                    arg("--duration"), secs, norm_to_unit(*from_x), norm_to_unit(*from_y),
+                    norm_to_unit(*to_x), norm_to_unit(*to_y),
+                ];
+                run_pym3(&args, "CoreDevice swipe")?;
+            }
             Ok(Some(ActionOutcome {
                 ok: true,
                 message: format!("Swiped ({from_x},{from_y}) -> ({to_x},{to_y}) on physical iPhone."),
@@ -204,11 +292,14 @@ fn run_pym3_coredevice(
                 phonecore::schema::HardwareButton::Siri => "siri",
                 phonecore::schema::HardwareButton::Action => return Ok(None),
             };
-            let args = vec![
-                arg("developer"), arg("core-device"), arg("hid"), arg("button"),
-                arg(name), arg("press"),
-            ];
-            run_pym3(&args, "CoreDevice button")?;
+            let warm = format!("{{\"op\":\"button\",\"name\":\"{name}\"}}");
+            if run_hid_worker(&warm).is_err() {
+                let args = vec![
+                    arg("developer"), arg("core-device"), arg("hid"), arg("button"),
+                    arg(name), arg("press"),
+                ];
+                run_pym3(&args, "CoreDevice button")?;
+            }
             Ok(Some(ActionOutcome {
                 ok: true,
                 message: format!("Pressed physical button '{name}' on iPhone."),

@@ -210,6 +210,50 @@ class Browser:
         self.page.reload(wait_until="domcontentloaded")
         return self.state("Reloaded")
 
+    def tap(self, body):
+        try:
+            x = float(body.get("x", 500))
+            y = float(body.get("y", 500))
+        except Exception:
+            raise ValueError("x and y are numbers on the 0..1000 grid")
+        x = max(0.0, min(1000.0, x))
+        y = max(0.0, min(1000.0, y))
+        vp = self.page.viewport_size or VIEWPORT
+        px = vp["width"] * x / 1000.0
+        py = vp["height"] * y / 1000.0
+        self.page.mouse.click(px, py)
+        try:
+            self.page.wait_for_timeout(220)
+        except Exception:
+            pass
+        return self.state("Tapped %.0f,%.0f" % (x, y))
+
+    def type_keys(self, body):
+        text = str(body.get("text", ""))
+        if not text:
+            raise ValueError("text is required")
+        self.page.keyboard.type(text[:4000], delay=8)
+        try:
+            self.page.wait_for_timeout(160)
+        except Exception:
+            pass
+        return self.state("Typed %d characters" % len(text[:4000]))
+
+    def key(self, body):
+        key = str(body.get("key", ""))
+        allowed = {
+            "Enter", "Backspace", "Tab", "Escape", "ArrowUp", "ArrowDown",
+            "ArrowLeft", "ArrowRight", "Home", "End",
+        }
+        if key not in allowed:
+            raise ValueError("unsupported key")
+        self.page.keyboard.press(key)
+        try:
+            self.page.wait_for_timeout(160)
+        except Exception:
+            pass
+        return self.state("Pressed " + key)
+
     def screenshot(self):
         return self.page.screenshot(type="png")
 
@@ -224,6 +268,9 @@ ACTIONS = {
     "scroll": BR.scroll,
     "back": BR.back,
     "reload": BR.reload,
+    "tap": BR.tap,
+    "type_keys": BR.type_keys,
+    "key": BR.key,
 }
 
 

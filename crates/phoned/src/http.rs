@@ -3,10 +3,12 @@
 //! - REST API & Vezir Bridge envelopes (`/api/v1/*`)
 //! - Embedded vzrmcp Live Web Console (`/`)
 
+use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
-use std::sync::Arc;
+use std::net::{IpAddr, TcpListener, TcpStream};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use phonecore::json::{self, JsonValue};
 
@@ -51,6 +53,36 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
         diff |= x ^ y;
     }
     diff == 0
+}
+
+
+struct RateBucket {
+    tokens: f64,
+    updated: Instant,
+}
+
+/// Small per-IP token bucket so preview/REST polling cannot starve the daemon.
+fn rate_allow(peer: Option<IpAddr>, class: &str, rate: f64, burst: f64) -> bool {
+    static LIMITER: OnceLock<Mutex<BTreeMap<String, RateBucket>>> = OnceLock::new();
+    let map = LIMITER.get_or_init(|| Mutex::new(BTreeMap::new()));
+    let ip = peer.map(|p| p.to_string()).unwrap_or_else(|| "unknown".to_string());
+    let now = Instant::now();
+    let mut guard = map.lock().unwrap();
+    if guard.len() > 2048 {
+        guard.retain(|_, bucket| now.duration_since(bucket.updated) < Duration::from_secs(30));
+    }
+    let bucket = guard
+        .entry(format!("{ip}:{class}"))
+        .or_insert(RateBucket { tokens: burst, updated: now });
+    let elapsed = now.duration_since(bucket.updated).as_secs_f64();
+    bucket.tokens = (bucket.tokens + elapsed * rate).min(burst);
+    bucket.updated = now;
+    if bucket.tokens >= 1.0 {
+        bucket.tokens -= 1.0;
+        true
+    } else {
+        false
+    }
 }
 
 fn handle_connection(
@@ -124,6 +156,22 @@ fn handle_connection(
                 );
             }
         }
+    }
+
+    let (rate_class, rate, burst) = if path == "/api/v1/vm/screen" || path == "/api/v1/frame.jpg" {
+        ("screen", if loopback { 20.0 } else { 10.0 }, if loopback { 16.0 } else { 8.0 })
+    } else if matches!(path, "/api/v1/vm/exec" | "/api/v1/vm/browser" | "/api/v1/vm/control" | "/api/v1/vm/input" | "/api/v1/vm/task" | "/api/v1/task" | "/api/v1/act") {
+        ("vm", if loopback { 8.0 } else { 4.0 }, if loopback { 12.0 } else { 6.0 })
+    } else {
+        ("rest", if loopback { 60.0 } else { 30.0 }, if loopback { 40.0 } else { 20.0 })
+    };
+    if !rate_allow(peer, rate_class, rate, burst) {
+        return write_json(
+            &mut stream,
+            "429 Too Many Requests",
+            &JsonValue::object(vec![("error", JsonValue::String("Rate limit exceeded; slow down.".into()))]),
+            None,
+        );
     }
 
     match (method, path) {
@@ -299,12 +347,44 @@ fn handle_connection(
                 None,
             ),
         },
-        ("GET", "/api/v1/vm/screen") => match ctrl.vm_screen() {
-            Some(png) => write_response(&mut stream, "200 OK", "image/png", &png, None),
-            None => write_json(
+        ("GET", "/api/v1/vm/screen") => {
+            let width = query_param(query, "w").and_then(|v| v.parse::<u32>().ok());
+            let height = query_param(query, "h").and_then(|v| v.parse::<u32>().ok());
+            let format = query_param(query, "format").unwrap_or_else(|| "png".to_string());
+            match ctrl.vm_screen_image(width, height, &format) {
+                Ok(Some((bytes, content_type))) => {
+                    write_image_response(&mut stream, &bytes, content_type, if_none_match.as_deref())
+                }
+                Ok(None) => write_json(
+                    &mut stream,
+                    "404 Not Found",
+                    &JsonValue::object(vec![("error", JsonValue::String("The Linux VM browser has no screen yet.".into()))]),
+                    None,
+                ),
+                Err(error) => write_json(
+                    &mut stream,
+                    "400 Bad Request",
+                    &JsonValue::object(vec![("error", JsonValue::String(error))]),
+                    None,
+                ),
+            }
+        }
+        ("POST", "/api/v1/vm/control") => write_json(&mut stream, "200 OK", &ctrl.vm_control_token(), None),
+        ("POST", "/api/v1/vm/input") => match json::parse(&body_str) {
+            Ok(args) => write_json(&mut stream, "200 OK", &ctrl.vm_control_input(&args), None),
+            Err(e) => write_json(
                 &mut stream,
-                "404 Not Found",
-                &JsonValue::object(vec![("error", JsonValue::String("The Linux VM browser has no screen yet.".into()))]),
+                "400 Bad Request",
+                &JsonValue::object(vec![("error", JsonValue::String(e.to_string()))]),
+                None,
+            ),
+        },
+        ("POST", "/api/v1/vm/task") => match json::parse(&body_str) {
+            Ok(args) => write_json(&mut stream, "200 OK", &ctrl.vm_task(&args), None),
+            Err(e) => write_json(
+                &mut stream,
+                "400 Bad Request",
+                &JsonValue::object(vec![("error", JsonValue::String(e.to_string()))]),
                 None,
             ),
         },
@@ -417,6 +497,45 @@ Connection: close\r\n\r\n";
         }
     }
     Ok(())
+}
+
+fn http_etag(body: &[u8]) -> String {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in body {
+        hash ^= *byte as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("\"{hash:016x}\"")
+}
+
+fn etag_matches(header: &str, etag: &str) -> bool {
+    let target = etag.trim().trim_matches('"');
+    header.split(',').any(|part| part.trim().trim_matches('"') == target)
+}
+
+fn write_image_response(
+    stream: &mut TcpStream,
+    body: &[u8],
+    content_type: &str,
+    if_none_match: Option<&str>,
+) -> std::io::Result<()> {
+    let etag = http_etag(body);
+    if let Some(header) = if_none_match {
+        if etag_matches(header, &etag) {
+            let head = format!(
+                "HTTP/1.1 304 Not Modified\r\nETag: {etag}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n"
+            );
+            stream.write_all(head.as_bytes())?;
+            return stream.flush();
+        }
+    }
+    let head = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nETag: {etag}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    stream.write_all(head.as_bytes())?;
+    stream.write_all(body)?;
+    stream.flush()
 }
 
 fn percent_decode(input: &str) -> String {
