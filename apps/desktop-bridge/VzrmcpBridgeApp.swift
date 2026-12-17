@@ -246,7 +246,6 @@ struct VisualEffectSurface: NSViewRepresentable {
 
 // MARK: - Bridge Server + Live Device Controller
 
-@MainActor
 // MARK: - Linux VM (Apple container sandbox + browser)
 
 struct LinuxVMCommand: Identifiable, Equatable {
@@ -426,6 +425,7 @@ enum ContainerVMCLI {
     }
 }
 
+@MainActor
 final class BridgeServerController: ObservableObject {
     @Published var isRunning = false
     @Published var port: Int = 7740
