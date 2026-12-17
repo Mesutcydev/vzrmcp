@@ -1450,7 +1450,7 @@ enum WT {
     static let ink = Color(hex: 0x04160C)
     static let amberInk = Color(hex: 0x1A1000)
 
-    static let appVersion: String = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "0.8.0"
+    static let appVersion: String = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "0.8.1"
 
     static func mono(_ size: CGFloat, _ weight: Font.Weight = .semibold) -> Font {
         .system(size: size, weight: weight, design: .monospaced)
@@ -4284,34 +4284,104 @@ struct WatchtowerRootView: View {
     }
 }
 
-// MARK: - Simple Home (VM-first UI) + Menu-Bar Mini Panel
+// MARK: - iOS-style Home (VM-first UI) + Menu-Bar Mini Panel
+
+/// Semantic colors that follow the system appearance, tuned to the iOS palette:
+/// grouped background, inset grouped cards, label hierarchy and system accents.
+enum IOS {
+    static func dyn(_ light: NSColor, _ dark: NSColor) -> Color {
+        Color(nsColor: NSColor(name: nil) { appearance in
+            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
+        })
+    }
+
+    static let groupedBg = dyn(NSColor(red: 0.949, green: 0.949, blue: 0.969, alpha: 1),
+                               NSColor(red: 0, green: 0, blue: 0, alpha: 1))
+    static let cell = dyn(NSColor(red: 1, green: 1, blue: 1, alpha: 1),
+                          NSColor(red: 0.110, green: 0.110, blue: 0.118, alpha: 1))
+    static let fill = dyn(NSColor(white: 0, alpha: 0.06),
+                          NSColor(white: 1, alpha: 0.10))
+    static let fillStrong = dyn(NSColor(white: 0, alpha: 0.11),
+                                NSColor(white: 1, alpha: 0.16))
+    static let separator = dyn(NSColor(white: 0, alpha: 0.12),
+                               NSColor(white: 1, alpha: 0.16))
+    static let switchOff = dyn(NSColor(red: 0.914, green: 0.914, blue: 0.922, alpha: 1),
+                               NSColor(red: 0.224, green: 0.224, blue: 0.239, alpha: 1))
+    static let grayTile = dyn(NSColor(white: 0.56, alpha: 1),
+                              NSColor(white: 0.38, alpha: 1))
+
+    static let label = Color(nsColor: .labelColor)
+    static let secondaryLabel = Color(nsColor: .secondaryLabelColor)
+    static let tertiaryLabel = Color(nsColor: .tertiaryLabelColor)
+    static let blue = Color(nsColor: .systemBlue)
+    static let green = Color(nsColor: .systemGreen)
+    static let orange = Color(nsColor: .systemOrange)
+    static let red = Color(nsColor: .systemRed)
+
+    // Slightly darkened accents for text/tinted controls in light mode, so
+    // green/orange/red labels keep readable contrast on tinted capsules.
+    static let greenButton = dyn(NSColor(red: 0.14, green: 0.56, blue: 0.28, alpha: 1),
+                                 NSColor(red: 0.19, green: 0.84, blue: 0.35, alpha: 1))
+    static let orangeText = dyn(NSColor(red: 0.78, green: 0.38, blue: 0.0, alpha: 1),
+                                NSColor(red: 1.0, green: 0.58, blue: 0.0, alpha: 1))
+    static let redTint = dyn(NSColor(red: 0.84, green: 0.0, blue: 0.08, alpha: 1),
+                             NSColor(red: 1.0, green: 0.27, blue: 0.23, alpha: 1))
+}
+
+struct IOSDivider: View {
+    var leading: CGFloat = 16
+    var body: some View {
+        Rectangle()
+            .fill(IOS.separator)
+            .frame(height: 0.5)
+            .padding(.leading, leading)
+    }
+}
+
+private extension View {
+    func iosCard() -> some View {
+        self
+            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(IOS.cell))
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+}
+
+struct IOSIconTile: View {
+    let symbol: String
+    let color: Color
+    var size: CGFloat = 30
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
+            .fill(color)
+            .frame(width: size, height: size)
+            .overlay(
+                Image(systemName: symbol)
+                    .font(.system(size: size * 0.46, weight: .semibold))
+                    .foregroundStyle(.white)
+            )
+    }
+}
 
 struct SimplePillButton: View {
     let title: String
     let icon: String
     var active: Bool = false
-    var tint: Color = WT.green
+    var tint: Color = IOS.green
     let action: () -> Void
     @State private var hover = false
 
     var body: some View {
         Button(action: action) {
             HStack(spacing: 6) {
-                Image(systemName: icon).font(.system(size: 11, weight: .semibold))
-                Text(title).font(.system(size: 12, weight: .semibold))
+                Image(systemName: icon).font(.system(size: 12, weight: .semibold))
+                Text(title).font(.system(size: 13, weight: .semibold))
             }
-            .foregroundStyle(active ? tint : (hover ? WT.text : WT.text2))
-            .padding(.horizontal, 11)
-            .frame(height: 28)
-            .background(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(active ? tint.opacity(0.14) : Color.white.opacity(hover ? 0.06 : 0.03))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .strokeBorder(active ? tint.opacity(0.42) : (hover ? WT.line3 : WT.line), lineWidth: 1)
-            )
-            .contentShape(Rectangle())
+            .foregroundStyle(active ? tint : IOS.label)
+            .padding(.horizontal, 12)
+            .frame(height: 32)
+            .background(Capsule().fill(active ? tint.opacity(0.16) : (hover ? IOS.fillStrong : IOS.fill)))
+            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .onHover { hover = $0 }
@@ -4320,32 +4390,102 @@ struct SimplePillButton: View {
 
 struct SimpleSwitch: View {
     let isOn: Bool
-    var tint: Color = WT.green
+    var tint: Color = IOS.green
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
             ZStack(alignment: isOn ? .trailing : .leading) {
-                Capsule().fill(isOn ? tint : WT.line2).frame(width: 36, height: 21)
+                Capsule().fill(isOn ? tint : IOS.switchOff).frame(width: 51, height: 31)
+                Capsule()
+                    .strokeBorder(isOn ? Color.clear : IOS.separator, lineWidth: 0.5)
+                    .frame(width: 51, height: 31)
                 Circle()
                     .fill(Color.white)
-                    .frame(width: 17, height: 17)
+                    .frame(width: 27, height: 27)
                     .padding(2)
-                    .shadow(color: .black.opacity(0.3), radius: 1.5, x: 0, y: 1)
+                    .shadow(color: .black.opacity(0.18), radius: 2.5, x: 0, y: 1.5)
             }
-            .frame(width: 36, height: 21)
+            .frame(width: 51, height: 31)
             .contentShape(Rectangle())
-            .animation(.easeInOut(duration: 0.16), value: isOn)
+            .animation(.spring(response: 0.28, dampingFraction: 0.85), value: isOn)
         }
         .buttonStyle(.plain)
     }
 }
 
-private extension View {
-    func simpleCard() -> some View {
-        self
-            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(WT.card))
-            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(WT.line, lineWidth: 1))
+struct IOSActionButton: View {
+    enum Style {
+        case filled(Color)
+        case tinted(Color)
+        case gray
+        case plain
+    }
+
+    let title: String
+    var icon: String? = nil
+    var style: Style = .gray
+    var height: CGFloat = 34
+    var expands: Bool = false
+    let action: () -> Void
+    @State private var hover = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                if let icon {
+                    Image(systemName: icon).font(.system(size: height * 0.36, weight: .semibold))
+                }
+                Text(title).font(.system(size: height * 0.41, weight: .semibold))
+            }
+            .foregroundStyle(fg)
+            .padding(.horizontal, height * 0.42)
+            .frame(height: height)
+            .frame(maxWidth: expands ? .infinity : nil)
+            .background(Capsule().fill(bg))
+            .contentShape(Capsule())
+            .opacity(hover ? 0.86 : 1)
+        }
+        .buttonStyle(.plain)
+        .onHover { hover = $0 }
+    }
+
+    private var fg: Color {
+        switch style {
+        case .filled: return .white
+        case .tinted(let color): return color
+        case .gray: return IOS.label
+        case .plain: return IOS.blue
+        }
+    }
+
+    private var bg: Color {
+        switch style {
+        case .filled(let color): return color
+        case .tinted(let color): return color.opacity(0.15)
+        case .gray: return IOS.fill
+        case .plain: return .clear
+        }
+    }
+}
+
+struct IOSIconButton: View {
+    let symbol: String
+    var tint: Color? = nil
+    let action: () -> Void
+    @State private var hover = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(tint ?? IOS.label)
+                .frame(width: 34, height: 34)
+                .background(Circle().fill(hover ? IOS.fillStrong : IOS.fill))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hover = $0 }
     }
 }
 
@@ -4356,29 +4496,40 @@ struct VMToggleRow: View {
     let vm: LinuxVMEntry
 
     private var stateColor: Color {
-        if vm.isRunning { return WT.green }
-        return vm.state == "error" ? WT.red : WT.text3
+        if vm.isRunning { return IOS.green }
+        return vm.state == "error" ? IOS.red : IOS.tertiaryLabel
+    }
+
+    private var detailLabel: String {
+        if vm.isBusy { return vm.statusText }
+        let mem = vm.memoryMB > 0
+            ? (vm.memoryMB % 1024 == 0 ? "\(vm.memoryMB / 1024) GB" : "\(vm.memoryMB) MB")
+            : ""
+        var parts = [vm.statusText]
+        if vm.cpus > 0 { parts.append("\(vm.cpus) CPU") }
+        if !mem.isEmpty { parts.append(mem) }
+        return parts.joined(separator: " · ")
     }
 
     var body: some View {
-        HStack(spacing: 10) {
-            Circle().fill(stateColor).frame(width: 7, height: 7)
-            VStack(alignment: .leading, spacing: 1) {
+        HStack(spacing: 12) {
+            IOSIconTile(symbol: "desktopcomputer", color: vm.isRunning ? IOS.blue : IOS.grayTile, size: 30)
+            VStack(alignment: .leading, spacing: 2) {
                 Text(vm.displayName)
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(WT.text)
+                    .font(.system(size: 15, weight: .regular))
+                    .foregroundStyle(IOS.label)
                     .lineLimit(1)
-                Text(vm.isBusy ? vm.statusText : "\(vm.statusText)  ·  \(vm.detailText)")
-                    .font(WT.mono(9.5, .medium))
-                    .foregroundStyle(WT.text3)
+                Text(detailLabel)
+                    .font(.system(size: 12))
+                    .foregroundStyle(IOS.secondaryLabel)
                     .lineLimit(1)
                     .truncationMode(.middle)
             }
-            Spacer(minLength: 6)
+            Spacer(minLength: 8)
             if vm.isBusy || controller.vmToggleInFlight == vm.id {
-                ProgressView().controlSize(.small).frame(width: 36, height: 21)
+                ProgressView().controlSize(.small).frame(width: 51, height: 31)
             } else {
-                SimpleSwitch(isOn: vm.isRunning, tint: WT.amber) {
+                SimpleSwitch(isOn: vm.isRunning) {
                     Task { await controller.toggleContainerVM(vm) }
                 }
                 .disabled(controller.vmToggleInFlight != nil)
@@ -4386,7 +4537,7 @@ struct VMToggleRow: View {
             }
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 9)
+        .padding(.vertical, 11)
     }
 }
 
@@ -4397,21 +4548,21 @@ struct SimpleRootView: View {
 
     var body: some View {
         ZStack {
-            WT.bg.ignoresSafeArea()
+            IOS.groupedBg.ignoresSafeArea()
 
             VStack(spacing: 0) {
                 topBar
-                Rectangle().fill(WT.line).frame(height: 1)
+                Rectangle().fill(IOS.separator).frame(height: 0.5)
                 ScrollView {
-                    VStack(spacing: 16) {
+                    VStack(spacing: 18) {
                         SimpleVMCard(controller: controller)
                         SimpleVMListCard(controller: controller)
                         SimpleMirrorCard(controller: controller)
                     }
-                    .padding(.horizontal, 22)
+                    .padding(.horizontal, 20)
                     .padding(.top, 18)
-                    .padding(.bottom, 26)
-                    .frame(maxWidth: 860)
+                    .padding(.bottom, 28)
+                    .frame(maxWidth: 720)
                     .frame(maxWidth: .infinity)
                 }
             }
@@ -4420,39 +4571,38 @@ struct SimpleRootView: View {
                 toastOverlay(toast)
             }
         }
-        .preferredColorScheme(.dark)
         .frame(minWidth: 860, minHeight: 620)
         .animation(.easeOut(duration: 0.2), value: controller.toast)
     }
 
     private var topBar: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             Color.clear.frame(width: 62, height: 1)
 
             HStack(spacing: 8) {
-                LoomMark(size: 20)
+                LoomMark(size: 22)
                 Text("vzrmcp")
-                    .font(.system(size: 14.5, weight: .semibold))
-                    .foregroundStyle(WT.text)
+                    .font(.system(size: 20, weight: .bold))
+                    .foregroundStyle(IOS.label)
             }
 
             Spacer(minLength: 8)
 
             SimplePillButton(
-                title: controller.isRunning ? "Bridge On" : "Bridge Off",
+                title: "Bridge",
                 icon: "power",
                 active: controller.isRunning,
-                tint: WT.green
+                tint: IOS.greenButton
             ) {
                 withAnimation(.easeInOut(duration: 0.18)) { controller.toggle() }
             }
             .help(controller.isRunning ? "Bridge is on — click to stop" : "Bridge is off — click to start")
 
             SimplePillButton(
-                title: controller.mirrorEnabled ? "Mirror On" : "Mirror Off",
+                title: "Mirror",
                 icon: "iphone.gen3",
                 active: controller.mirrorEnabled,
-                tint: WT.amber
+                tint: IOS.orangeText
             ) {
                 withAnimation(.easeInOut(duration: 0.18)) { controller.setMirror(!controller.mirrorEnabled) }
             }
@@ -4468,24 +4618,24 @@ struct SimpleRootView: View {
             }
             .help("Open the full console (Guard, Connect, Feed, Logs)")
         }
-        .padding(.leading, 14)
-        .padding(.trailing, 14)
-        .frame(height: 50)
-        .background(LinearGradient(colors: [Color(hex: 0x121A26).opacity(0.96), Color(hex: 0x0A0F16).opacity(0.96)], startPoint: .top, endPoint: .bottom))
+        .padding(.leading, 12)
+        .padding(.trailing, 16)
+        .frame(height: 56)
+        .background(IOS.groupedBg)
     }
 
     private func toastOverlay(_ text: String) -> some View {
         VStack {
             Spacer()
             Text(text)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(WT.text)
-                .padding(.horizontal, 14)
-                .frame(height: 32)
-                .background(Capsule().fill(Color(hex: 0x131C28)))
-                .overlay(Capsule().strokeBorder(WT.line3, lineWidth: 1))
-                .shadow(color: .black.opacity(0.5), radius: 16, x: 0, y: 8)
-                .padding(.bottom, 20)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(IOS.label)
+                .padding(.horizontal, 16)
+                .frame(height: 36)
+                .background(Capsule().fill(IOS.cell))
+                .overlay(Capsule().strokeBorder(IOS.separator, lineWidth: 0.5))
+                .shadow(color: .black.opacity(0.18), radius: 12, x: 0, y: 4)
+                .padding(.bottom, 22)
         }
         .transition(.move(edge: .bottom).combined(with: .opacity))
         .allowsHitTesting(false)
@@ -4502,43 +4652,37 @@ struct SimpleVMListCard: View {
     var body: some View {
         let vms = others
         if !vms.isEmpty {
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text("Other VMs")
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(WT.text)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(IOS.secondaryLabel)
                     Text(verbatim: "\(vms.filter { $0.isRunning }.count) on")
-                        .font(WT.mono(10, .medium))
-                        .foregroundStyle(WT.text3)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(IOS.secondaryLabel)
                     Spacer()
                     Button {
                         Task { await controller.refreshContainerVMs() }
                     } label: {
                         Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(WT.text3)
-                            .frame(width: 26, height: 26)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(IOS.blue)
+                            .frame(width: 24, height: 24)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .help("Refresh VMs")
                 }
-                .padding(.horizontal, 14)
-                .padding(.top, 12)
-                .padding(.bottom, 6)
+                .padding(.horizontal, 8)
 
                 VStack(spacing: 0) {
                     ForEach(Array(vms.enumerated()), id: \.element.id) { index, vm in
-                        if index > 0 {
-                            Rectangle().fill(WT.line).frame(height: 1).padding(.leading, 32)
-                        }
+                        if index > 0 { IOSDivider(leading: 56) }
                         VMToggleRow(controller: controller, vm: vm)
                     }
                 }
-                .padding(.bottom, 4)
+                .iosCard()
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .simpleCard()
         }
     }
 }
@@ -4547,67 +4691,81 @@ struct SimpleMirrorCard: View {
     @ObservedObject var controller: BridgeServerController
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 10) {
-                Image(systemName: "iphone.gen3")
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(controller.mirrorEnabled ? WT.amber : WT.text3)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Phone mirroring")
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(WT.text)
-                    Text(mirrorSubtitle)
-                        .font(.system(size: 11))
-                        .foregroundStyle(WT.text2)
-                }
-                Spacer(minLength: 8)
-                SimpleSwitch(isOn: controller.mirrorEnabled, tint: WT.amber) {
-                    controller.setMirror(!controller.mirrorEnabled)
-                }
-                .help("Optional — the bridge and VMs keep working with mirroring off")
-            }
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Phone")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(IOS.secondaryLabel)
+                .padding(.horizontal, 8)
 
-            if controller.mirrorEnabled {
-                if controller.isRunning {
-                    HStack(alignment: .top, spacing: 18) {
-                        WTPhoneView(controller: controller)
-                            .frame(width: 190, height: 402)
-                        VStack(alignment: .leading, spacing: 8) {
-                            if let dev = controller.activeDevice {
-                                Text(dev.name)
-                                    .font(.system(size: 15, weight: .semibold))
-                                    .foregroundStyle(WT.text)
-                                Text("iOS \(dev.osVersion) · \(dev.transportLabel)")
-                                    .font(WT.mono(10.5, .medium))
-                                    .foregroundStyle(WT.text3)
-                            } else {
-                                Text(controller.isStreaming ? "Starting the stream…" : "Looking for a device…")
-                                    .font(.system(size: 13, weight: .medium))
-                                    .foregroundStyle(WT.text2)
-                            }
-                            Text(controller.isStreaming ? "Live phone screen — tap it to interact." : "Waiting for the first frame…")
-                                .font(.system(size: 12))
-                                .foregroundStyle(WT.text2)
-                            Spacer(minLength: 6)
-                            Text("Mirroring is optional. Turn it off any time; the bridge and VMs keep running.")
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(WT.text3)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.top, 4)
+            VStack(spacing: 0) {
+                HStack(spacing: 12) {
+                    IOSIconTile(symbol: "iphone.gen3", color: IOS.orange)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Mirror Phone Screen")
+                            .font(.system(size: 15, weight: .regular))
+                            .foregroundStyle(IOS.label)
+                        Text(mirrorSubtitle)
+                            .font(.system(size: 12))
+                            .foregroundStyle(IOS.secondaryLabel)
+                            .lineLimit(2)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                } else {
-                    Text("Turn the bridge on to mirror your phone.")
-                        .font(.system(size: 12))
-                        .foregroundStyle(WT.text2)
+                    Spacer(minLength: 8)
+                    SimpleSwitch(isOn: controller.mirrorEnabled, tint: IOS.orange) {
+                        controller.setMirror(!controller.mirrorEnabled)
+                    }
+                    .help("Optional — the bridge and VMs keep working with mirroring off")
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+
+                if controller.mirrorEnabled {
+                    IOSDivider(leading: 0)
+                    mirrorContent
+                        .padding(16)
                 }
             }
+            .iosCard()
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .simpleCard()
+    }
+
+    @ViewBuilder
+    private var mirrorContent: some View {
+        if controller.isRunning {
+            HStack(alignment: .top, spacing: 20) {
+                WTPhoneView(controller: controller)
+                    .frame(width: 190, height: 402)
+                VStack(alignment: .leading, spacing: 6) {
+                    if let dev = controller.activeDevice {
+                        Text(dev.name)
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundStyle(IOS.label)
+                        Text("iOS \(dev.osVersion) · \(dev.transportLabel)")
+                            .font(.system(size: 13))
+                            .foregroundStyle(IOS.secondaryLabel)
+                    } else {
+                        Text(controller.isStreaming ? "Starting the stream…" : "Looking for a device…")
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundStyle(IOS.secondaryLabel)
+                    }
+                    Text(controller.isStreaming ? "Live — tap the screen to interact." : "Waiting for the first frame…")
+                        .font(.system(size: 13))
+                        .foregroundStyle(IOS.secondaryLabel)
+                    Spacer(minLength: 8)
+                    Text("Mirroring is optional. Turn it off any time; the bridge and VMs keep running.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(IOS.tertiaryLabel)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.top, 6)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            Text("Turn the bridge on to mirror your phone.")
+                .font(.system(size: 13))
+                .foregroundStyle(IOS.secondaryLabel)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
     }
 
     private var mirrorSubtitle: String {
@@ -4627,13 +4785,13 @@ struct SimpleVMCard: View {
     private var vm: LinuxVM { controller.linuxVM }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 14) {
             header
             screenArea
             footerLine
         }
         .padding(16)
-        .simpleCard()
+        .iosCard()
         .task { await controller.refreshLinuxVM() }
         .onReceive(ticker) { _ in
             Task {
@@ -4650,59 +4808,60 @@ struct SimpleVMCard: View {
         }
     }
 
+    private var stateColor: Color {
+        switch vm.state {
+        case "running": return IOS.green
+        case "starting": return IOS.blue
+        case "building_image": return IOS.orange
+        case "error": return IOS.red
+        case "stopped": return IOS.secondaryLabel
+        default: return IOS.tertiaryLabel
+        }
+    }
+
     private var header: some View {
-        HStack(spacing: 10) {
-            Circle().fill(vm.stateColor).frame(width: 8, height: 8)
-            VStack(alignment: .leading, spacing: 1) {
+        HStack(alignment: .center, spacing: 10) {
+            VStack(alignment: .leading, spacing: 4) {
                 Text("Linux VM")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(WT.text)
-                Text(headerSubtitle)
-                    .font(.system(size: 11))
-                    .foregroundStyle(WT.text2)
-                    .lineLimit(1)
+                    .font(.system(size: 24, weight: .bold))
+                    .foregroundStyle(IOS.label)
+                HStack(spacing: 6) {
+                    Circle().fill(stateColor).frame(width: 8, height: 8)
+                    Text(headerSubtitle)
+                        .font(.system(size: 13, weight: .regular))
+                        .foregroundStyle(IOS.secondaryLabel)
+                        .lineLimit(1)
+                }
             }
             Spacer(minLength: 8)
+            headerAction
+        }
+    }
 
-            ramMenu
-
-            if vm.running {
-                Button {
-                    controller.revealLinuxVMWorkspace()
-                } label: {
-                    Image(systemName: "folder")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(WT.text2)
-                        .frame(width: 30, height: 30)
-                        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(WT.line2, lineWidth: 1))
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .disabled(vm.workspaceHost.isEmpty)
-                .help("Reveal the VM workspace in Finder")
-
-                WTButton(title: "Stop", icon: "stop.fill", kind: .ghost, height: 30) {
-                    Task { await controller.stopLinuxVM() }
-                }
-            } else if vm.state == "building_image" || vm.state == "starting" {
-                HStack(spacing: 6) {
-                    ProgressView().controlSize(.small)
-                    Text(vm.state == "building_image" ? "Building…" : "Starting…")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(WT.text2)
-                }
-                .frame(height: 30)
-            } else {
-                WTButton(title: "Start", icon: "play.fill", kind: .approve, height: 30) {
-                    Task { await controller.startLinuxVM() }
-                }
+    @ViewBuilder
+    private var headerAction: some View {
+        if vm.running {
+            IOSActionButton(title: "Stop", icon: "stop.fill", style: .tinted(IOS.redTint)) {
+                Task { await controller.stopLinuxVM() }
+            }
+        } else if vm.state == "building_image" || vm.state == "starting" {
+            HStack(spacing: 6) {
+                ProgressView().controlSize(.small)
+                Text(vm.state == "building_image" ? "Building…" : "Starting…")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(IOS.secondaryLabel)
+            }
+            .frame(height: 34)
+        } else {
+            IOSActionButton(title: "Start", icon: "play.fill", style: .filled(IOS.greenButton)) {
+                Task { await controller.startLinuxVM() }
             }
         }
     }
 
     private var headerSubtitle: String {
         switch vm.state {
-        case "running": return "Running · \(controller.vmMemoryLabel) RAM · Apple container"
+        case "running": return "Running"
         case "starting": return "Starting…"
         case "building_image": return "Building the image once — a few minutes…"
         case "error": return "Error — open Advanced for details"
@@ -4726,15 +4885,15 @@ struct SimpleVMCard: View {
             }
         } label: {
             HStack(spacing: 5) {
-                Image(systemName: "memorychip").font(.system(size: 10.5, weight: .semibold))
+                Image(systemName: "memorychip").font(.system(size: 12, weight: .semibold))
                 Text(verbatim: "RAM \(controller.vmMemoryLabel)")
-                    .font(WT.mono(10, .semibold))
+                    .font(.system(size: 13, weight: .medium))
             }
-            .foregroundStyle(WT.text2)
-            .padding(.horizontal, 9)
-            .frame(height: 30)
-            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(WT.line2, lineWidth: 1))
-            .contentShape(Rectangle())
+            .foregroundStyle(IOS.label)
+            .padding(.horizontal, 12)
+            .frame(height: 34)
+            .background(Capsule().fill(IOS.fill))
+            .contentShape(Capsule())
         }
         .menuStyle(.borderlessButton)
         .fixedSize()
@@ -4743,27 +4902,27 @@ struct SimpleVMCard: View {
 
     private var screenArea: some View {
         ZStack {
-            RoundedRectangle(cornerRadius: 10, style: .continuous).fill(WT.bg)
+            RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.black)
             if let image = controller.linuxVMImage, vm.running {
                 vmScreen(image)
             } else {
-                VStack(spacing: 8) {
+                VStack(spacing: 10) {
                     Image(systemName: vm.running ? "globe" : "cpu")
-                        .font(.system(size: 24, weight: .regular))
-                        .foregroundStyle(vm.stateColor.opacity(0.9))
+                        .font(.system(size: 30, weight: .regular))
+                        .foregroundStyle(Color.white.opacity(0.35))
                     Text(placeholderText)
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(WT.text3)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(Color.white.opacity(0.55))
                         .multilineTextAlignment(.center)
-                        .padding(.horizontal, 18)
+                        .padding(.horizontal, 24)
                 }
             }
         }
         .aspectRatio(16.0 / 10.0, contentMode: .fit)
         .frame(maxWidth: .infinity)
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
-            .strokeBorder(controller.linuxVMControlArmed ? WT.amberLine : WT.line2, lineWidth: controller.linuxVMControlArmed ? 1.5 : 1))
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+            .strokeBorder(controller.linuxVMControlArmed ? IOS.blue.opacity(0.95) : Color.clear, lineWidth: 2))
         .confirmationDialog("Take control of the Linux VM browser?", isPresented: $confirmControl, titleVisibility: .visible) {
             Button("Take control for 2 minutes") {
                 Task { _ = await controller.armLinuxVMControl() }
@@ -4776,34 +4935,37 @@ struct SimpleVMCard: View {
 
     @ViewBuilder
     private var footerLine: some View {
-        if vm.running {
-            HStack(spacing: 8) {
-                Text(vm.pageLabel)
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(WT.text)
-                    .lineLimit(1)
-                if !vm.browserURL.isEmpty && vm.browserURL != "about:blank" {
-                    Text(vm.browserURL)
-                        .font(WT.mono(10, .medium))
-                        .foregroundStyle(WT.text3)
+        HStack(alignment: .center, spacing: 10) {
+            if vm.running {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(vm.pageLabel)
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(IOS.label)
                         .lineLimit(1)
-                        .truncationMode(.middle)
-                        .textSelection(.enabled)
+                    if !vm.browserURL.isEmpty && vm.browserURL != "about:blank" {
+                        Text(vm.browserURL)
+                            .font(.system(size: 12))
+                            .foregroundStyle(IOS.secondaryLabel)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .textSelection(.enabled)
+                    }
                 }
-                Spacer(minLength: 0)
+                Spacer(minLength: 8)
+                IOSIconButton(symbol: "folder") {
+                    controller.revealLinuxVMWorkspace()
+                }
+                .disabled(vm.workspaceHost.isEmpty)
+                .help("Reveal the VM workspace in Finder")
+            } else {
+                Text(vm.state == "error" && !vm.detail.isEmpty ? vm.detail : placeholderText)
+                    .font(.system(size: 13))
+                    .foregroundStyle(IOS.secondaryLabel)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 8)
             }
-        } else if vm.state == "error" && !vm.detail.isEmpty {
-            Text(vm.detail)
-                .font(.system(size: 11.5))
-                .foregroundStyle(WT.text3)
-                .lineLimit(2)
-                .fixedSize(horizontal: false, vertical: true)
-        } else {
-            Text(placeholderText)
-                .font(.system(size: 11.5))
-                .foregroundStyle(WT.text3)
-                .lineLimit(2)
-                .fixedSize(horizontal: false, vertical: true)
+            ramMenu
         }
     }
 
@@ -4870,39 +5032,30 @@ struct SimpleVMCard: View {
                 Spacer()
                 vmControlBar
             }
+            .padding(8)
         } else {
             VStack {
                 Spacer()
-                Button {
-                    confirmControl = true
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "hand.tap")
-                            .font(.system(size: 11, weight: .bold))
-                        Text(verbatim: "TAKE CONTROL")
-                            .font(WT.mono(9.5, .bold)).tracking(1)
+                HStack {
+                    Spacer()
+                    IOSActionButton(title: "Take Control", icon: "hand.tap", style: .filled(IOS.blue), height: 32) {
+                        confirmControl = true
                     }
-                    .foregroundStyle(WT.amberInk)
-                    .padding(.horizontal, 12)
-                    .frame(height: 26)
-                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(WT.amber))
                 }
-                .buttonStyle(.plain)
             }
-            .padding(10)
+            .padding(12)
         }
     }
 
     private var controlCountdown: some View {
         TimelineView(.periodic(from: .now, by: 1)) { _ in
             let remaining = max(0, Int((controller.linuxVMControlUntil ?? Date()).timeIntervalSinceNow.rounded(.up)))
-            Text(verbatim: "CONTROL · \(remaining)s")
-                .font(WT.mono(9, .bold)).tracking(1)
-                .foregroundStyle(WT.amber)
-                .padding(.horizontal, 8)
-                .frame(height: 20)
-                .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(WT.bg.opacity(0.92)))
-                .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(WT.amberLine, lineWidth: 1))
+            Text(verbatim: "Control · \(remaining)s")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Color.white)
+                .padding(.horizontal, 10)
+                .frame(height: 24)
+                .background(Capsule().fill(Color.black.opacity(0.62)))
         }
     }
 
@@ -4910,13 +5063,14 @@ struct SimpleVMCard: View {
         HStack(spacing: 6) {
             TextField("Type into the page…", text: $typed)
                 .textFieldStyle(.plain)
-                .font(WT.mono(10.5, .medium))
-                .foregroundStyle(WT.text)
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(Color.white)
+                .tint(Color.white)
                 .onSubmit(sendTyped)
             Button { sendTyped() } label: {
                 Image(systemName: "arrow.up.circle.fill")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(typed.isEmpty ? WT.text3 : WT.amber)
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(typed.isEmpty ? Color.white.opacity(0.3) : IOS.blue)
             }
             .buttonStyle(.plain)
             .disabled(typed.isEmpty)
@@ -4926,18 +5080,18 @@ struct SimpleVMCard: View {
             vmGlyph("chevron.left", "Back") { Task { await controller.sendLinuxVMInput(action: "back") } }
             vmGlyph("arrow.clockwise", "Reload") { Task { await controller.sendLinuxVMInput(action: "reload") } }
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
-        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(WT.bg.opacity(0.94)))
-        .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(WT.amberLine, lineWidth: 1))
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(Color.black.opacity(0.72)))
+        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(Color.white.opacity(0.22), lineWidth: 0.8))
     }
 
     private func vmGlyph(_ symbol: String, _ tip: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(WT.text2)
-                .frame(width: 22, height: 22)
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(Color.white.opacity(0.86))
+                .frame(width: 24, height: 24)
         }
         .buttonStyle(.plain)
         .help(tip)
@@ -4965,8 +5119,8 @@ struct SimpleVMCard: View {
     }
 }
 
-/// Compact panel that drops down from the menu-bar item: bridge + mirror
-/// switches and quick VM on/off, with nothing else in the way.
+/// Compact iOS-style panel that drops down from the menu-bar item: bridge +
+/// mirror switches and quick VM on/off, with nothing else in the way.
 struct MiniPanelView: View {
     @ObservedObject var controller: BridgeServerController
     var onOpenWindow: () -> Void
@@ -4974,136 +5128,160 @@ struct MiniPanelView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                LoomMark(size: 17)
-                Text("vzrmcp")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(WT.text)
-                Spacer()
+            header
+
+            VStack(spacing: 14) {
+                bridgeCard
+                vmsSection
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 2)
+            .padding(.bottom, 10)
+            .frame(maxHeight: .infinity, alignment: .top)
+
+            footer
+        }
+        .frame(width: 320, height: 430)
+        .background(IOS.groupedBg)
+    }
+
+    private var bridgeSubtitle: String {
+        controller.isRunning ? "Serving on port \(controller.port)" : "Stopped"
+    }
+
+    private var header: some View {
+        HStack(spacing: 8) {
+            LoomMark(size: 20)
+            Text("vzrmcp")
+                .font(.system(size: 19, weight: .bold))
+                .foregroundStyle(IOS.label)
+            Spacer()
+            HStack(spacing: 5) {
                 Circle()
-                    .fill(controller.isRunning ? WT.green : WT.text3)
-                    .frame(width: 6, height: 6)
-                Text(controller.isRunning ? "Bridge on" : "Bridge off")
-                    .font(WT.mono(10, .semibold))
-                    .tracking(0.6)
-                    .foregroundStyle(controller.isRunning ? WT.green : WT.text3)
+                    .fill(controller.isRunning ? IOS.greenButton : IOS.tertiaryLabel)
+                    .frame(width: 7, height: 7)
+                Text(controller.isRunning ? "On" : "Off")
+                    .font(.system(size: 12, weight: .semibold))
             }
-            .padding(.horizontal, 14)
-            .frame(height: 40)
+            .foregroundStyle(controller.isRunning ? IOS.greenButton : IOS.secondaryLabel)
+            .padding(.horizontal, 9)
+            .frame(height: 24)
+            .background(Capsule().fill(controller.isRunning ? IOS.green.opacity(0.15) : IOS.fill))
+        }
+        .padding(.horizontal, 16)
+        .frame(height: 52)
+    }
 
-            divider
-
-            miniRow(
-                title: "Bridge",
-                subtitle: controller.isRunning ? "Serving on :\(controller.port)" : "Stopped",
-                switchOn: controller.isRunning,
-                tint: WT.green
-            ) {
-                withAnimation(.easeInOut(duration: 0.16)) { controller.toggle() }
+    private var bridgeCard: some View {
+        VStack(spacing: 10) {
+            HStack(spacing: 12) {
+                IOSIconTile(symbol: "power", color: controller.isRunning ? IOS.green : IOS.grayTile)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Bridge")
+                        .font(.system(size: 15, weight: .regular))
+                        .foregroundStyle(IOS.label)
+                    Text(bridgeSubtitle)
+                        .font(.system(size: 12))
+                        .foregroundStyle(IOS.secondaryLabel)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 8)
+                SimpleSwitch(isOn: controller.isRunning) {
+                    withAnimation(.easeInOut(duration: 0.16)) { controller.toggle() }
+                }
             }
 
-            divider
+            IOSDivider(leading: 0)
 
-            miniRow(
-                title: "Mirror phone",
-                subtitle: controller.mirrorEnabled
-                    ? (controller.isRunning ? "Live screen streaming" : "Starts with the bridge")
-                    : "Optional · off",
-                switchOn: controller.mirrorEnabled,
-                tint: WT.amber
-            ) {
-                controller.setMirror(!controller.mirrorEnabled)
+            HStack(spacing: 12) {
+                IOSIconTile(symbol: "iphone.gen3", color: IOS.orange)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Mirror Phone")
+                        .font(.system(size: 15, weight: .regular))
+                        .foregroundStyle(IOS.label)
+                    Text(mirrorSubtitle)
+                        .font(.system(size: 12))
+                        .foregroundStyle(IOS.secondaryLabel)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 8)
+                SimpleSwitch(isOn: controller.mirrorEnabled, tint: IOS.orange) {
+                    controller.setMirror(!controller.mirrorEnabled)
+                }
             }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 11)
+        .iosCard()
+    }
 
-            divider
+    private var mirrorSubtitle: String {
+        if !controller.mirrorEnabled { return "Optional · off" }
+        return controller.isRunning ? "Live screen streaming" : "Starts with the bridge"
+    }
 
-            HStack(spacing: 8) {
+    private var vmsSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text("VMs")
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(WT.text)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(IOS.secondaryLabel)
                 Text(verbatim: "\(controller.containerVMs.filter { $0.isRunning }.count) on")
-                    .font(WT.mono(10, .medium))
-                    .foregroundStyle(WT.text3)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(IOS.secondaryLabel)
                 Spacer()
                 Button {
                     Task { await controller.refreshContainerVMs() }
                 } label: {
                     Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(WT.text3)
-                        .frame(width: 26, height: 26)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(IOS.blue)
+                        .frame(width: 24, height: 24)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .help("Refresh VMs")
             }
-            .padding(.horizontal, 14)
-            .frame(height: 34)
+            .padding(.horizontal, 8)
 
             ScrollView {
                 VStack(spacing: 0) {
                     if controller.containerVMs.isEmpty {
                         Text("No VMs found")
-                            .font(.system(size: 12))
-                            .foregroundStyle(WT.text3)
+                            .font(.system(size: 14))
+                            .foregroundStyle(IOS.secondaryLabel)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.horizontal, 14)
-                            .padding(.vertical, 12)
+                            .padding(.vertical, 16)
                     } else {
                         ForEach(Array(controller.containerVMs.enumerated()), id: \.element.id) { index, vm in
-                            if index > 0 { divider.padding(.leading, 32) }
+                            if index > 0 { IOSDivider(leading: 56) }
                             VMToggleRow(controller: controller, vm: vm)
                         }
                     }
                 }
+                .iosCard()
             }
             .frame(maxHeight: .infinity)
+        }
+        .frame(maxHeight: .infinity, alignment: .top)
+    }
 
-            divider
-
+    private var footer: some View {
+        VStack(spacing: 0) {
+            Rectangle().fill(IOS.separator).frame(height: 0.5)
             HStack(spacing: 8) {
-                WTButton(title: "Open Window", icon: "macwindow", kind: .primary, height: 30) {
+                IOSActionButton(title: "Open Window", icon: "macwindow", style: .filled(IOS.blue), height: 38, expands: true) {
                     onOpenWindow()
                 }
-                Spacer()
-                WTButton(title: "Quit", kind: .ghost, height: 30) {
+                IOSActionButton(title: "Quit", style: .gray, height: 38) {
                     onQuit()
                 }
             }
             .padding(.horizontal, 12)
-            .frame(height: 50)
+            .padding(.vertical, 10)
         }
-        .frame(width: 320, height: 452)
-        .background(WT.panel)
-        .preferredColorScheme(.dark)
-    }
-
-    private var divider: some View {
-        Rectangle().fill(WT.line).frame(height: 1)
-    }
-
-    private func miniRow(
-        title: String,
-        subtitle: String,
-        switchOn: Bool,
-        tint: Color,
-        action: @escaping () -> Void
-    ) -> some View {
-        HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 1) {
-                Text(title)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(WT.text)
-                Text(subtitle)
-                    .font(.system(size: 11))
-                    .foregroundStyle(WT.text2)
-                    .lineLimit(1)
-            }
-            Spacer(minLength: 8)
-            SimpleSwitch(isOn: switchOn, tint: tint, action: action)
-        }
-        .padding(.horizontal, 14)
-        .frame(height: 54)
+        .background(IOS.groupedBg)
     }
 }
 
@@ -5125,6 +5303,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let args = CommandLine.arguments
         let useConsole = args.contains("--console") || args.contains(where: { $0.hasPrefix("--tab=") })
         let forceMini = args.contains("--mini")
+        if args.contains("--light") { NSApp.appearance = NSAppearance(named: .aqua) }
 
         let rootView: AnyView
         if forceMini {
@@ -5146,14 +5325,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         win.titlebarAppearsTransparent = true
         win.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
         win.isMovableByWindowBackground = true
-        win.backgroundColor = NSColor(srgbRed: 0.027, green: 0.039, blue: 0.059, alpha: 1)
+        win.backgroundColor = NSColor.windowBackgroundColor
         win.isOpaque = true
         if forceMini {
             win.styleMask = [.titled, .fullSizeContentView]
             win.isMovableByWindowBackground = false
-            win.setContentSize(NSSize(width: 320, height: 452))
-            win.minSize = NSSize(width: 320, height: 452)
-            win.maxSize = NSSize(width: 320, height: 452)
+            win.setContentSize(NSSize(width: 320, height: 430))
+            win.minSize = NSSize(width: 320, height: 430)
+            win.maxSize = NSSize(width: 320, height: 430)
         } else if useConsole {
             win.setContentSize(NSSize(width: 1320, height: 860))
             win.minSize = NSSize(width: 1180, height: 760)
@@ -5311,7 +5490,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let pop = NSPopover()
         pop.behavior = .transient
         pop.animates = true
-        pop.contentSize = NSSize(width: 320, height: 452)
+        pop.contentSize = NSSize(width: 320, height: 430)
         pop.contentViewController = NSHostingController(rootView: MiniPanelView(
             controller: controller,
             onOpenWindow: { [weak self] in self?.openWindowFromTray() },

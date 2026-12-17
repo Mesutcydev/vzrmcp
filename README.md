@@ -10,18 +10,18 @@
 
 > **New to developer tools?** Start with the plain-English, zero-jargon walkthrough: **[How to Use vzrmcp (Step-by-Step Guide)](docs/HOW_TO_USE.md)**.
 
-## Downloads (`v0.8.0`)
+## Downloads (`v0.8.1`)
 
 | Download | Platform | What's Inside |
 | :--- | :--- | :--- |
 | **[`Vezir-sideload-universal-1.0-81.ipa`](https://github.com/Mesutcydev/vzrmcp/releases/download/v0.2.0/Vezir-sideload-universal-1.0-81.ipa)** | **iOS 27+ (Sideload)** | Clean universal IPA (no restricted entitlements, 1 App ID, no ExtensionKit issues) — works with AltStore, SideStore, Sideloadly, Feather & Free Apple IDs |
-| **[`vzrmcp-macOS-v0.8.0.zip`](https://github.com/Mesutcydev/vzrmcp/releases/download/v0.8.0/vzrmcp-macOS-v0.8.0.zip)** | macOS 15+ (Apple Silicon) | Ready-to-run `vzrmcp.app` — simple **VM-first home** (Linux VM screen, Start/Stop, RAM menu, VM switches, optional phone mirroring), **Mini** menu-bar panel, **Advanced** Watchtower console, Linux VM sandbox in an Apple container with Python 3.12 shell + headless Chromium, ON/OFF bridge, CoreDevice + iPhone Mirroring + Simulator drivers, QR pairing |
-| **[`SHA256SUMS.txt`](https://github.com/Mesutcydev/vzrmcp/releases/download/v0.8.0/SHA256SUMS.txt)** | All | SHA-256 verification checksums |
+| **[`vzrmcp-macOS-v0.8.1.zip`](https://github.com/Mesutcydev/vzrmcp/releases/download/v0.8.1/vzrmcp-macOS-v0.8.1.zip)** | macOS 15+ (Apple Silicon) | Ready-to-run `vzrmcp.app` — clean **iOS-style VM-first home** (grouped cards, iOS switches, Linux VM screen, Start/Stop, RAM menu, VM switches, optional phone mirroring), **Mini** menu-bar panel, **Advanced** Watchtower console, Linux VM sandbox in an Apple container with Python 3.12 shell + headless Chromium, ON/OFF bridge, CoreDevice + iPhone Mirroring + Simulator drivers, QR pairing |
+| **[`SHA256SUMS.txt`](https://github.com/Mesutcydev/vzrmcp/releases/download/v0.8.1/SHA256SUMS.txt)** | All | SHA-256 verification checksums |
 
 
 ![vzrmcp macOS app — Watchtower UI](docs/screenshots/watchtower.jpg)
 
-*The macOS app opens in a simple VM-first home (Linux VM screen + Start/Stop + RAM menu, VM on/off list, optional phone mirroring). Phone mirroring is off by default and toggles on demand; **Mini** hides the window and Dock icon so only the menu-bar panel (bridge switch, mirror switch, VMs) stays. **Advanced** opens the full **Watchtower** console: an event feed, live phone stage, Guard approval queue, Connect/Feed/Logs pages, and a ⌘K command palette.*
+*The macOS app opens in a simple **iOS-style** VM-first home (grouped inset cards, iOS switches, Linux VM screen + Start/Stop + RAM menu, VM on/off list, optional phone mirroring) that follows the system light/dark appearance. Phone mirroring is off by default and toggles on demand; **Mini** hides the window and Dock icon so only the menu-bar panel (bridge switch, mirror switch, VMs) stays. **Advanced** opens the full **Watchtower** console: an event feed, live phone stage, Guard approval queue, Connect/Feed/Logs pages, and a ⌘K command palette.*
 ---
 
 ## Linux VM sandbox with a browser (Apple containers, no Docker)
