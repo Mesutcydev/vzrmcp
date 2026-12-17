@@ -11,7 +11,7 @@ use phonecore::policy::{PolicyConfig, PolicyFirewall, PolicyVerdict};
 use phonecore::schema::{ActionCommand, ActionTarget, HardwareButton, RiskTier, ScreenSnapshot, UiElement, VezirEnvelope};
 use phonecore::transport::{DeviceDescriptor, DeviceTransport, FrameSlot};
 
-use crate::models::ModelHost;
+use crate::linux_vm::LinuxVmHost;
 use crate::transports::{
     ContinuityMirrorTransport, CoreDeviceTransport, SimCtlTransport, VirtualDemoTransport,
 };
@@ -57,7 +57,7 @@ pub struct DaemonController {
     preview_cache: Mutex<Option<CachedPreview>>,
     preview_capture_lock: Mutex<()>,
     preview_overlay: Mutex<Option<PreviewOverlay>>,
-    models: Arc<ModelHost>,
+    vm: Arc<LinuxVmHost>,
 }
 
 /// Metadata for one preview frame response. `overlay` and `redactions` are
@@ -203,7 +203,7 @@ impl DaemonController {
             preview_cache: Mutex::new(None),
             preview_capture_lock: Mutex::new(()),
             preview_overlay: Mutex::new(None),
-            models: Arc::new(ModelHost::new()),
+            vm: Arc::new(LinuxVmHost::new()),
         }
     }
 
@@ -225,25 +225,40 @@ impl DaemonController {
         *self.active.lock().unwrap()
     }
 
-    /// Sets the bearer token used to protect the Linux VM model endpoint's `/v1` API.
-    pub fn set_model_api_key(&self, key: &str) {
-        self.models.set_api_key(key);
+    pub fn vm_status(&self) -> JsonValue {
+        self.vm.status_json()
     }
 
-    pub fn models_status(&self) -> JsonValue {
-        self.models.status_json()
+    pub fn vm_start(&self) -> JsonValue {
+        self.vm.start()
     }
 
-    pub fn start_model(&self, args: &JsonValue) -> JsonValue {
-        self.models.start(args)
+    pub fn vm_stop(&self) -> JsonValue {
+        self.vm.stop()
     }
 
-    pub fn stop_model(&self, args: &JsonValue) -> JsonValue {
-        self.models.stop(args)
+    pub fn vm_exec(&self, args: &JsonValue) -> JsonValue {
+        self.vm.exec(args)
     }
 
-    pub fn model_logs(&self, args: &JsonValue) -> JsonValue {
-        self.models.logs(args)
+    pub fn vm_read_file(&self, args: &JsonValue) -> JsonValue {
+        self.vm.read_file(args)
+    }
+
+    pub fn vm_write_file(&self, args: &JsonValue) -> JsonValue {
+        self.vm.write_file(args)
+    }
+
+    pub fn vm_list_files(&self, args: &JsonValue) -> JsonValue {
+        self.vm.list_files(args)
+    }
+
+    pub fn vm_browser(&self, action: &str, args: &JsonValue) -> JsonValue {
+        self.vm.browser(action, args)
+    }
+
+    pub fn vm_screen(&self) -> Option<Vec<u8>> {
+        self.vm.screen_png()
     }
 
     pub fn select_transport(&self, name: &str) -> JsonValue {
@@ -655,10 +670,19 @@ impl DaemonController {
             }
             "phone_policy_status" => self.list_pending_approvals(),
             "phone_task" => self.run_task(args),
-            "model_vm_list" => self.models_status(),
-            "model_vm_start" => self.start_model(args),
-            "model_vm_stop" => self.stop_model(args),
-            "model_vm_logs" => self.model_logs(args),
+            "vm_status" => self.vm_status(),
+            "vm_start" => self.vm_start(),
+            "vm_stop" => self.vm_stop(),
+            "vm_exec" => self.vm_exec(args),
+            "vm_read_file" => self.vm_read_file(args),
+            "vm_write_file" => self.vm_write_file(args),
+            "vm_list_files" => self.vm_list_files(args),
+            "browser_open" => self.vm_browser("open", args),
+            "browser_read" => self.vm_browser("read", args),
+            "browser_click" => self.vm_browser("click", args),
+            "browser_type" => self.vm_browser("type", args),
+            "browser_scroll" => self.vm_browser("scroll", args),
+            "browser_eval" => self.vm_browser("eval", args),
             _ => JsonValue::object(vec![(
                 "error",
                 JsonValue::String(format!("Unknown tool: {name}")),
@@ -1753,39 +1777,123 @@ pub fn mcp_tool_definitions() -> JsonValue {
                 vec![],
             ),
             tool(
-                "model_vm_list",
-                "List local GGUF models that can run in their own Linux VM on this Mac using Apple containers (not Docker) with llama.cpp server. Shows each model's state (not_downloaded, downloading, pulling_image, starting, ready, stopped, error), memory/context needs, the OpenAI-compatible base URL (use the vzrmcp bearer token as the OpenAI API key) and whether the Apple container runtime is available. Read-only.",
+                "vm_status",
+                "Show the Linux VM machine on this Mac (Apple container, no Docker): its state (not_created, building_image, starting, running, stopped, error), specs (2 CPUs, 1 GB RAM, Linux arm64, Python 3.12 shell, headless Chromium), the /workspace folder shared with the Mac, the current browser page and the most recent commands. Read-only; call it first when unsure whether the VM is running or what its browser shows.",
                 true,
                 false,
                 vec![],
                 vec![],
             ),
             tool(
-                "model_vm_start",
-                "Start a catalog model inside its own Linux VM via Apple's `container` runtime and expose an OpenAI-compatible /v1 endpoint. The first start downloads the GGUF model and the llama.cpp server image in the background; poll model_vm_list until state is ready.",
+                "vm_start",
+                "Start the Linux VM (an Apple container micro-VM, not Docker). The first start builds its image (Python 3.12 + Chromium) and takes a few minutes; later starts take seconds. The VM is ready when vm_status reports state running. Files under /workspace stay on the Mac between runs.",
                 false,
                 false,
-                vec![("id", prop("string", "Catalog model id from model_vm_list, e.g. qwen2.5-1.5b"))],
-                vec!["id"],
+                vec![],
+                vec![],
             ),
             tool(
-                "model_vm_stop",
-                "Stop a Linux VM model started by model_vm_start (or cancel its download). The downloaded model file stays on this Mac.",
+                "vm_stop",
+                "Stop the Linux VM. The /workspace files stay on this Mac. Call vm_start to use it again.",
                 false,
                 false,
-                vec![("id", prop("string", "Catalog model id from model_vm_list"))],
-                vec!["id"],
+                vec![],
+                vec![],
             ),
             tool(
-                "model_vm_logs",
-                "Show recent log lines from a Linux VM model (container output, image pull or download log).",
-                true,
+                "vm_exec",
+                "Run one non-interactive shell command inside the Linux VM with sh -lc, in /workspace (or cwd inside it). Returns exit_code, stdout, stderr, timed_out and duration_ms. Default timeout 30 s, max 120 s; output is capped near 24 KB. The VM must be running (vm_start first).",
+                false,
                 false,
                 vec![
-                    ("id", prop("string", "Catalog model id from model_vm_list")),
-                    ("lines", prop("integer", "How many trailing log lines to return (default 40)")),
+                    ("command", prop("string", "Shell command to run inside the Linux VM")),
+                    ("timeout_s", prop("integer", "Optional timeout in seconds (default 30, max 120)")),
+                    ("cwd", prop("string", "Optional working folder relative to /workspace")),
                 ],
-                vec!["id"],
+                vec!["command"],
+            ),
+            tool(
+                "vm_read_file",
+                "Read a text file from the Linux VM's /workspace (path relative to /workspace). Returns up to 200 KB.",
+                true,
+                false,
+                vec![("path", prop("string", "Path relative to /workspace, e.g. notes/todo.txt"))],
+                vec!["path"],
+            ),
+            tool(
+                "vm_write_file",
+                "Write a text file (content up to 200 KB) into the Linux VM's /workspace at a relative path; parent folders are created. Files persist across VM stops and are visible on the Mac.",
+                false,
+                false,
+                vec![
+                    ("path", prop("string", "Path relative to /workspace, e.g. scripts/hello.py")),
+                    ("content", prop("string", "Text to write")),
+                ],
+                vec!["path", "content"],
+            ),
+            tool(
+                "vm_list_files",
+                "List files and folders in the Linux VM's /workspace (or a folder inside it). Paths are relative to /workspace; hidden .vzrmcp helper files are omitted.",
+                true,
+                false,
+                vec![("path", prop("string", "Optional folder relative to /workspace (empty for the root)"))],
+                vec![],
+            ),
+            tool(
+                "browser_open",
+                "Open a URL in the Linux VM's headless Chromium (https:// is added when missing). The person sees the page live in Vezir's Linux VM preview card. The VM must be running.",
+                false,
+                false,
+                vec![("url", prop("string", "Address to open, e.g. example.com or https://example.com"))],
+                vec!["url"],
+            ),
+            tool(
+                "browser_read",
+                "Read the current page in the Linux VM's browser: url, title and visible text (first 6,000 characters). Read-only.",
+                true,
+                false,
+                vec![],
+                vec![],
+            ),
+            tool(
+                "browser_click",
+                "Click in the Linux VM's browser: give a CSS selector or the visible text of a link, button or label.",
+                false,
+                false,
+                vec![
+                    ("selector", prop("string", "Optional CSS selector of the element to click")),
+                    ("text", prop("string", "Visible text of the link, button or label to click")),
+                ],
+                vec![],
+            ),
+            tool(
+                "browser_type",
+                "Type into a field in the Linux VM's browser: target the field with a CSS selector or its visible text/placeholder, then the value is filled in; submit=true presses Enter.",
+                false,
+                false,
+                vec![
+                    ("selector", prop("string", "Optional CSS selector of the input field")),
+                    ("text", prop("string", "Visible label or placeholder of the field")),
+                    ("value", prop("string", "Text to type")),
+                    ("submit", prop("boolean", "true to press Enter after typing")),
+                ],
+                vec!["value"],
+            ),
+            tool(
+                "browser_scroll",
+                "Scroll the Linux VM's browser page by dy pixels (positive scrolls down, negative up).",
+                false,
+                false,
+                vec![("dy", prop("integer", "Pixels to scroll (default 600)"))],
+                vec![],
+            ),
+            tool(
+                "browser_eval",
+                "Run a JavaScript expression in the Linux VM's browser page and return its JSON result (first 4,000 characters).",
+                false,
+                false,
+                vec![("script", prop("string", "JavaScript to evaluate, e.g. document.title"))],
+                vec!["script"],
             ),
         ]),
     )])

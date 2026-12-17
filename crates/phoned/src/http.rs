@@ -275,9 +275,11 @@ fn handle_connection(
                 None,
             ),
         },
-        ("GET", "/api/v1/models") => write_json(&mut stream, "200 OK", &ctrl.models_status(), None),
-        ("POST", "/api/v1/models/start") => match json::parse(&body_str) {
-            Ok(args) => write_json(&mut stream, "200 OK", &ctrl.start_model(&args), None),
+        ("GET", "/api/v1/vm") => write_json(&mut stream, "200 OK", &ctrl.vm_status(), None),
+        ("POST", "/api/v1/vm/start") => write_json(&mut stream, "200 OK", &ctrl.vm_start(), None),
+        ("POST", "/api/v1/vm/stop") => write_json(&mut stream, "200 OK", &ctrl.vm_stop(), None),
+        ("POST", "/api/v1/vm/exec") => match json::parse(&body_str) {
+            Ok(args) => write_json(&mut stream, "200 OK", &ctrl.vm_exec(&args), None),
             Err(e) => write_json(
                 &mut stream,
                 "400 Bad Request",
@@ -285,8 +287,11 @@ fn handle_connection(
                 None,
             ),
         },
-        ("POST", "/api/v1/models/stop") => match json::parse(&body_str) {
-            Ok(args) => write_json(&mut stream, "200 OK", &ctrl.stop_model(&args), None),
+        ("POST", "/api/v1/vm/browser") => match json::parse(&body_str) {
+            Ok(args) => {
+                let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("read").to_string();
+                write_json(&mut stream, "200 OK", &ctrl.vm_browser(&action, &args), None)
+            }
             Err(e) => write_json(
                 &mut stream,
                 "400 Bad Request",
@@ -294,15 +299,15 @@ fn handle_connection(
                 None,
             ),
         },
-        ("GET", "/api/v1/models/logs") => {
-            let id = query_param(query, "id").unwrap_or_default();
-            let lines = query_param(query, "lines").and_then(|v| v.parse::<u64>().ok()).unwrap_or(40);
-            let args = JsonValue::object(vec![
-                ("id", JsonValue::String(id)),
-                ("lines", JsonValue::Number(lines as f64)),
-            ]);
-            write_json(&mut stream, "200 OK", &ctrl.model_logs(&args), None)
-        }
+        ("GET", "/api/v1/vm/screen") => match ctrl.vm_screen() {
+            Some(png) => write_response(&mut stream, "200 OK", "image/png", &png, None),
+            None => write_json(
+                &mut stream,
+                "404 Not Found",
+                &JsonValue::object(vec![("error", JsonValue::String("The Linux VM browser has no screen yet.".into()))]),
+                None,
+            ),
+        },
         ("GET", "/api/v1/vezir/envelope") => write_json(
             &mut stream,
             "200 OK",

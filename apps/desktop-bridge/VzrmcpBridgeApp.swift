@@ -247,55 +247,97 @@ struct VisualEffectSurface: NSViewRepresentable {
 // MARK: - Bridge Server + Live Device Controller
 
 @MainActor
-// MARK: - Linux VM Models (Apple containers)
+// MARK: - Linux VM (Apple container sandbox + browser)
 
-struct ModelVM: Identifiable, Equatable {
-    let id: String
-    let name: String
-    let params: String
-    let quant: String
-    let alias: String
-    let summary: String
-    let bytes: Double
-    let memoryMB: Int
-    let context: Int
-    let state: String
-    let detail: String
-    let downloaded: Bool
-    let downloadedBytes: Double
-    let progress: Double?
-    let ready: Bool
-    let running: Bool
+struct LinuxVMCommand: Identifiable, Equatable {
+    let id = UUID()
+    let at: Double
+    let source: String
+    let command: String
+    let exitCode: Int?
+    let durationMs: Int
+    let timedOut: Bool
+    let ok: Bool
+    let output: String
 
-    var busy: Bool { state == "downloading" || state == "pulling_image" || state == "starting" }
+    var timeLabel: String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm:ss"
+        return formatter.string(from: Date(timeIntervalSince1970: at))
+    }
+
+    var sourceLabel: String {
+        switch source {
+        case "shell", "exec": return "SHELL"
+        case "browser": return "BROWSER"
+        case "write_file": return "WRITE"
+        default: return source.uppercased()
+        }
+    }
+
+    var statusLabel: String {
+        if timedOut { return "TIMED OUT" }
+        if source == "browser" { return ok ? "OK" : "FAILED" }
+        if let exitCode { return exitCode == 0 ? "OK" : "EXIT \(exitCode)" }
+        return ok ? "OK" : "FAILED"
+    }
+
+    var statusColor: Color {
+        if timedOut { return WT.amber }
+        if source == "browser" { return ok ? WT.green : WT.red }
+        if let exitCode { return exitCode == 0 ? WT.green : WT.red }
+        return ok ? WT.green : WT.red
+    }
+}
+
+struct LinuxVM: Equatable {
+    var state: String = "not_created"
+    var detail: String = ""
+    var os: String = "Linux arm64 · Debian (Python 3.12)"
+    var runtime: String = "Apple container"
+    var cpus: Int = 2
+    var memoryMB: Int = 1024
+    var browser: String = "Chromium headless · Playwright"
+    var browserReady: Bool = false
+    var browserURL: String = ""
+    var browserTitle: String = ""
+    var screenAvailable: Bool = false
+    var workspaceHost: String = ""
+    var workspacePath: String = "/workspace"
+    var container: String = "vzrmcp-linux-vm"
+    var history: [LinuxVMCommand] = []
+
+    var running: Bool { state == "running" }
+    var busyBuilding: Bool { state == "building_image" }
 
     var stateLabel: String {
         switch state {
-        case "ready": return "READY"
+        case "running": return "RUNNING"
         case "starting": return "STARTING"
-        case "downloading": return "DOWNLOADING \(Int(((progress ?? 0) * 100).rounded()))%"
-        case "pulling_image": return "PULLING IMAGE"
+        case "building_image": return "BUILDING IMAGE"
         case "stopped": return "STOPPED"
         case "error": return "ERROR"
-        default: return "NOT DOWNLOADED"
+        default: return "NOT CREATED"
         }
     }
 
     var stateColor: Color {
         switch state {
-        case "ready": return WT.green
+        case "running": return WT.green
         case "starting": return WT.cyan
-        case "downloading", "pulling_image": return WT.amber
+        case "building_image": return WT.amber
         case "error": return WT.red
         case "stopped": return WT.text2
         default: return WT.text3
         }
     }
 
-    var sizeText: String { String(format: "%.2f GB", bytes / 1_000_000_000.0) }
+    var memoryText: String { "\(memoryMB / 1024) GB" }
 
-    var specsText: String {
-        "\(params) · \(quant) · \(sizeText) · \(memoryMB / 1024) GB RAM · \(context / 1024)K ctx"
+    var pageLabel: String {
+        if !browserTitle.isEmpty { return browserTitle }
+        if !browserURL.isEmpty && browserURL != "about:blank" { return browserURL }
+        return "Blank page"
     }
 }
 
@@ -325,11 +367,11 @@ final class BridgeServerController: ObservableObject {
     @Published var tapRipples: [TapRipple] = []
     @Published var lastTicketReplay: [String: (action: String, ref: String, label: String)] = [:]
 
-    // Linux VM models (Apple containers)
-    @Published var modelVMs: [ModelVM] = []
-    @Published var modelVMBaseURL: String = ""
-    @Published var modelVMRuntimeAvailable: Bool = true
-    @Published var modelVMImagePresent: Bool = false
+    // Linux VM (Apple container sandbox + browser)
+    @Published var linuxVM = LinuxVM()
+    @Published var linuxVMContainerAvailable: Bool = true
+    @Published var linuxVMImagePresent: Bool = false
+    @Published var linuxVMImage: NSImage? = nil
 
     var onStateChange: ((Bool) -> Void)?
 
@@ -491,8 +533,8 @@ final class BridgeServerController: ObservableObject {
         liveFrame = nil
         observedNodes = []
         pendingApprovals = []
-        modelVMs = []
-        modelVMBaseURL = ""
+        linuxVM = LinuxVM()
+        linuxVMImage = nil
         statusCaption = "Standby"
         onStateChange?(false)
         recordEvent(icon: "power.circle.fill", tint: .secondary, title: "Bridge stopped", detail: nil)
@@ -758,57 +800,84 @@ final class BridgeServerController: ObservableObject {
         }
     }
 
-    // MARK: Linux VM Models (Apple containers)
+    // MARK: Linux VM (Apple container sandbox + browser)
 
-    func refreshModelVMs() async {
-        guard isRunning, let url = URL(string: "\(baseURL)/api/v1/models") else { return }
+    func refreshLinuxVM() async {
+        guard isRunning, let url = URL(string: "\(baseURL)/api/v1/vm") else { return }
         guard let (data, _) = try? await URLSession.shared.data(from: url),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
-        await MainActor.run { self.applyModelVMPayload(obj) }
+        await MainActor.run { self.applyLinuxVMPayload(obj) }
     }
 
-    func startModelVM(_ id: String) async {
-        if let obj = await postJSON("/api/v1/models/start", body: ["id": id]) {
-            await MainActor.run { self.applyModelVMPayload(obj) }
+    func refreshLinuxVMScreen() async {
+        guard isRunning, linuxVM.screenAvailable,
+              let url = URL(string: "\(baseURL)/api/v1/vm/screen?t=\(Int(Date().timeIntervalSince1970 * 1000))") else { return }
+        guard let (data, _) = try? await URLSession.shared.data(from: url),
+              !data.isEmpty, let image = NSImage(data: data) else { return }
+        await MainActor.run { self.linuxVMImage = image }
+    }
+
+    func startLinuxVM() async {
+        if let obj = await postJSON("/api/v1/vm/start", body: [:]) {
+            await MainActor.run { self.applyLinuxVMPayload(obj) }
+            if let err = obj["error"] as? String { flashToast(err) }
+            else if let msg = obj["message"] as? String { flashToast(msg) }
         }
-        await refreshModelVMs()
+        await refreshLinuxVM()
     }
 
-    func stopModelVM(_ id: String) async {
-        if let obj = await postJSON("/api/v1/models/stop", body: ["id": id]) {
-            await MainActor.run { self.applyModelVMPayload(obj) }
+    func stopLinuxVM() async {
+        if let obj = await postJSON("/api/v1/vm/stop", body: [:]) {
+            await MainActor.run {
+                self.applyLinuxVMPayload(obj)
+                self.linuxVMImage = nil
+            }
         }
-        await refreshModelVMs()
+        await refreshLinuxVM()
     }
 
-    private func applyModelVMPayload(_ obj: [String: Any]) {
+    func revealLinuxVMWorkspace() {
+        let path = linuxVM.workspaceHost
+        guard !path.isEmpty else { return }
+        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+    }
+
+    private func applyLinuxVMPayload(_ obj: [String: Any]) {
         if let runtime = obj["runtime"] as? [String: Any] {
-            modelVMRuntimeAvailable = runtime["available"] as? Bool ?? false
-            modelVMImagePresent = runtime["image_present"] as? Bool ?? false
+            linuxVMContainerAvailable = runtime["available"] as? Bool ?? false
+            linuxVMImagePresent = runtime["image_present"] as? Bool ?? false
         }
-        if let base = obj["openai_base_url"] as? String { modelVMBaseURL = base }
-        if let raw = obj["models"] as? [[String: Any]] {
-            modelVMs = raw.map { m in
-                ModelVM(
-                    id: m["id"] as? String ?? "",
-                    name: m["name"] as? String ?? "",
-                    params: m["params"] as? String ?? "",
-                    quant: m["quant"] as? String ?? "",
-                    alias: m["alias"] as? String ?? "",
-                    summary: m["summary"] as? String ?? "",
-                    bytes: m["bytes"] as? Double ?? 0,
-                    memoryMB: m["memory_mb"] as? Int ?? 0,
-                    context: m["context"] as? Int ?? 0,
-                    state: m["state"] as? String ?? "not_downloaded",
-                    detail: m["detail"] as? String ?? "",
-                    downloaded: m["downloaded"] as? Bool ?? false,
-                    downloadedBytes: m["downloaded_bytes"] as? Double ?? 0,
-                    progress: m["progress"] as? Double,
-                    ready: m["ready"] as? Bool ?? false,
-                    running: m["running"] as? Bool ?? false
+        guard let m = obj["machine"] as? [String: Any] else { return }
+        var vm = LinuxVM()
+        vm.state = m["state"] as? String ?? "not_created"
+        vm.detail = m["detail"] as? String ?? ""
+        vm.os = m["os"] as? String ?? vm.os
+        vm.runtime = m["runtime"] as? String ?? vm.runtime
+        vm.cpus = m["cpus"] as? Int ?? vm.cpus
+        vm.memoryMB = m["memory_mb"] as? Int ?? vm.memoryMB
+        vm.browser = m["browser"] as? String ?? vm.browser
+        vm.browserReady = m["browser_ready"] as? Bool ?? false
+        vm.browserURL = m["browser_url"] as? String ?? ""
+        vm.browserTitle = m["browser_title"] as? String ?? ""
+        vm.screenAvailable = m["screen_available"] as? Bool ?? false
+        vm.workspaceHost = m["workspace_host"] as? String ?? ""
+        vm.workspacePath = m["workspace_path"] as? String ?? "/workspace"
+        vm.container = m["container"] as? String ?? vm.container
+        if let raw = m["history"] as? [[String: Any]] {
+            vm.history = raw.map { h in
+                LinuxVMCommand(
+                    at: h["at"] as? Double ?? 0,
+                    source: h["source"] as? String ?? "",
+                    command: h["command"] as? String ?? "",
+                    exitCode: h["exit_code"] as? Int,
+                    durationMs: h["duration_ms"] as? Int ?? 0,
+                    timedOut: h["timed_out"] as? Bool ?? false,
+                    ok: h["ok"] as? Bool ?? true,
+                    output: h["output"] as? String ?? ""
                 )
             }
         }
+        linuxVM = vm
     }
 
     private func postJSON(_ path: String, body: [String: Any]) async -> [String: Any]? {
@@ -828,6 +897,24 @@ final class BridgeServerController: ObservableObject {
 
     func applySnapshotDemoState() {
         frameSeq = 1284
+        var demoVM = LinuxVM()
+        demoVM.state = "running"
+        demoVM.detail = "Linux VM is up — Chromium and the shell are ready."
+        demoVM.browserReady = true
+        demoVM.browserURL = "https://en.wikipedia.org/wiki/Istanbul"
+        demoVM.browserTitle = "Istanbul - Wikipedia"
+        demoVM.screenAvailable = true
+        demoVM.workspaceHost = linuxVM.workspaceHost.isEmpty
+            ? NSHomeDirectory() + "/Library/Application Support/vzrmcp/VirtualMachine/workspace"
+            : linuxVM.workspaceHost
+        let now = Date().timeIntervalSince1970
+        demoVM.history = [
+            LinuxVMCommand(at: now - 51, source: "browser", command: "browser open https://en.wikipedia.org/wiki/Istanbul", exitCode: nil, durationMs: 0, timedOut: false, ok: true, output: "Opened https://en.wikipedia.org/wiki/Istanbul — Istanbul - Wikipedia"),
+            LinuxVMCommand(at: now - 37, source: "browser", command: "browser click “English”", exitCode: nil, durationMs: 0, timedOut: false, ok: true, output: "Clicked English — Wikipedia, the free encyclopedia"),
+            LinuxVMCommand(at: now - 22, source: "shell", command: "uname -a", exitCode: 0, durationMs: 96, timedOut: false, ok: true, output: "Linux vzrmcp-linux-vm 6.18.35 #1 SMP aarch64 GNU/Linux"),
+            LinuxVMCommand(at: now - 9, source: "write_file", command: "/workspace/notes/istanbul.txt · 412 bytes", exitCode: nil, durationMs: 0, timedOut: false, ok: true, output: ""),
+        ]
+        linuxVM = demoVM
         redactionCount = 7
         pendingApprovals = [
             PendingApproval(
@@ -1017,7 +1104,7 @@ enum WT {
     static let ink = Color(hex: 0x04160C)
     static let amberInk = Color(hex: 0x1A1000)
 
-    static let appVersion: String = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "0.5.0"
+    static let appVersion: String = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "0.6.0"
 
     static func mono(_ size: CGFloat, _ weight: Font.Weight = .semibold) -> Font {
         .system(size: size, weight: weight, design: .monospaced)
@@ -1025,7 +1112,7 @@ enum WT {
 }
 
 enum RailTab: String, CaseIterable, Identifiable {
-    case live, guardTab, models, connect, feed, logs
+    case live, guardTab, vm, connect, feed, logs
 
     var id: String { rawValue }
 
@@ -1033,7 +1120,7 @@ enum RailTab: String, CaseIterable, Identifiable {
         switch self {
         case .live: return "Live"
         case .guardTab: return "Guard"
-        case .models: return "Models"
+        case .vm: return "VM"
         case .connect: return "Connect"
         case .feed: return "Feed"
         case .logs: return "Logs"
@@ -1046,7 +1133,7 @@ enum RailTab: String, CaseIterable, Identifiable {
         switch self {
         case .live: return "iphone.gen3"
         case .guardTab: return "checkmark.shield"
-        case .models: return "cpu"
+        case .vm: return "cpu"
         case .connect: return "qrcode"
         case .feed: return "waveform.path.ecg"
         case .logs: return "terminal"
@@ -1057,7 +1144,7 @@ enum RailTab: String, CaseIterable, Identifiable {
         switch self {
         case .live: return "1"
         case .guardTab: return "2"
-        case .models: return "3"
+        case .vm: return "3"
         case .connect: return "4"
         case .feed: return "5"
         case .logs: return "6"
@@ -2605,7 +2692,7 @@ struct WTConnectView: View {
                         factRow("Bind", controller.bindLAN ? "0.0.0.0" : "127.0.0.1")
                         factRow("Device", controller.activeDevice?.name ?? "—")
                         factRow("Transport", controller.activeDevice?.wtTransportCode ?? "—")
-                        factRow("Tools", "15 · phone_observe … model_vm_start")
+                        factRow("Tools", "24 · phone_observe … browser_open")
                         factRow("Version", WT.appVersion)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -2796,97 +2883,131 @@ struct WTLogsView: View {
     }
 }
 
-// MARK: - Models page (Linux VM via Apple containers)
+// MARK: - Linux VM page (Apple container sandbox + browser)
 
-struct WTModelsView: View {
+struct WTLinuxVMView: View {
     @ObservedObject var controller: BridgeServerController
-    private let ticker = Timer.publish(every: 1.5, on: .main, in: .common).autoconnect()
+    private let ticker = Timer.publish(every: 1.2, on: .main, in: .common).autoconnect()
+
+    private var vm: LinuxVM { controller.linuxVM }
 
     var body: some View {
         WTPage(
-            eyebrow: "Linux VM models",
-            title: "Models",
-            subtitle: "Local GGUF models, each in its own Linux VM on this Mac — Apple containers, no Docker. Vezir reaches them over your Wi-Fi as an OpenAI-compatible provider.",
+            eyebrow: "Linux VM machine",
+            title: "Linux VM",
+            subtitle: "A real Linux sandbox in an Apple container on this Mac — Python 3.12 shell, headless Chromium and a /workspace shared with the Mac, no Docker. Vezir's API and on-device models drive it over MCP; the iPhone watches its browser in the preview card.",
             trailing: AnyView(runtimeChip)
         ) {
-            endpointCard
-            VStack(alignment: .leading, spacing: 10) {
-                if controller.modelVMs.isEmpty {
-                    WTGuardEmpty(
-                        icon: "cpu",
-                        title: controller.isRunning ? "Reading the catalog…" : "Bridge offline",
-                        text: controller.isRunning ? "Asking phoned for the Linux VM model list." : "Start the bridge to see which models can run in a Linux VM.",
-                        tint: WT.text3
-                    )
-                } else {
-                    ForEach(controller.modelVMs) { model in
-                        WTModelCard(
-                            model: model,
-                            onStart: { Task { await controller.startModelVM(model.id) } },
-                            onStop: { Task { await controller.stopModelVM(model.id) } }
-                        )
-                    }
-                }
-            }
+            machineCard
+            historyCard
             vezirCard
         }
-        .task { await controller.refreshModelVMs() }
+        .task { await controller.refreshLinuxVM() }
         .onReceive(ticker) { _ in
-            Task { await controller.refreshModelVMs() }
+            Task {
+                await controller.refreshLinuxVM()
+                if controller.linuxVM.screenAvailable {
+                    await controller.refreshLinuxVMScreen()
+                }
+            }
         }
     }
 
     private var runtimeChip: some View {
         HStack(spacing: 7) {
-            Circle().fill(controller.modelVMRuntimeAvailable ? WT.green : WT.red).frame(width: 6, height: 6)
-            Text(controller.modelVMRuntimeAvailable ? "APPLE CONTAINER" : "CONTAINER CLI MISSING")
+            Circle().fill(controller.linuxVMContainerAvailable ? WT.green : WT.red).frame(width: 6, height: 6)
+            Text(controller.linuxVMContainerAvailable ? "APPLE CONTAINER" : "CONTAINER CLI MISSING")
                 .font(WT.mono(9.5, .bold)).tracking(1.2)
-                .foregroundStyle(controller.modelVMRuntimeAvailable ? WT.green : WT.red)
+                .foregroundStyle(controller.linuxVMContainerAvailable ? WT.green : WT.red)
         }
         .padding(.horizontal, 10).frame(height: 26)
-        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(controller.modelVMRuntimeAvailable ? WT.greenSoft : WT.redSoft))
-        .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(controller.modelVMRuntimeAvailable ? WT.greenLine : WT.redLine, lineWidth: 1))
+        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(controller.linuxVMContainerAvailable ? WT.greenSoft : WT.redSoft))
+        .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(controller.linuxVMContainerAvailable ? WT.greenLine : WT.redLine, lineWidth: 1))
     }
 
-    private var endpointCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
+    private var machineCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top, spacing: 16) {
-                VStack(alignment: .leading, spacing: 5) {
-                    WTCaps(text: "OpenAI-compatible endpoint", size: 9.5)
-                    if controller.modelVMBaseURL.isEmpty {
-                        Text("Start the bridge to load the endpoint").font(WT.mono(12, .medium)).foregroundStyle(WT.text3)
+                ZStack {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous).fill(WT.bg)
+                    if let image = controller.linuxVMImage, vm.running {
+                        Image(nsImage: image)
+                            .resizable()
+                            .interpolation(.high)
+                            .scaledToFit()
+                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            .padding(4)
                     } else {
-                        Text(controller.modelVMBaseURL)
-                            .font(WT.mono(14, .semibold))
-                            .foregroundStyle(WT.text)
-                            .textSelection(.enabled)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
+                        VStack(spacing: 8) {
+                            Image(systemName: vm.running ? "globe" : "cpu")
+                                .font(.system(size: 22, weight: .regular))
+                                .foregroundStyle(vm.stateColor.opacity(0.9))
+                            Text(placeholderText)
+                                .font(WT.mono(10, .medium))
+                                .foregroundStyle(WT.text3)
+                                .multilineTextAlignment(.center)
+                                .padding(.horizontal, 18)
+                        }
                     }
-                    Text(controller.modelVMs.contains(where: { $0.ready }) ? "Live now on port 7755 — use a READY model id below in Vezir." : "Port 7755 opens when a model reaches READY.")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(WT.text2)
-                        .lineSpacing(1.5)
-                        .fixedSize(horizontal: false, vertical: true)
                 }
-                Spacer(minLength: 8)
-                VStack(alignment: .trailing, spacing: 7) {
+                .aspectRatio(16.0 / 10.0, contentMode: .fit)
+                .frame(maxWidth: .infinity)
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(WT.line2, lineWidth: 1))
+
+                VStack(alignment: .leading, spacing: 9) {
                     HStack(spacing: 7) {
-                        WTButton(title: "Copy endpoint", icon: "doc.on.doc", kind: .ghost, height: 27) {
-                            controller.copy(controller.modelVMBaseURL, label: "Model endpoint")
-                        }
-                        .disabled(controller.modelVMBaseURL.isEmpty)
-                        WTButton(title: "Copy API key", icon: "key", kind: .ghost, height: 27) {
-                            controller.copy(controller.authToken, label: "Bearer token")
-                        }
+                        Circle().fill(vm.stateColor).frame(width: 7, height: 7)
+                        Text(vm.stateLabel).font(WT.mono(10, .bold)).tracking(1.2).foregroundStyle(vm.stateColor)
+                        Spacer(minLength: 4)
+                        WTCaps(text: vm.container, size: 8.5)
                     }
-                    Text(controller.modelVMRuntimeAvailable ? "Key = the bridge bearer token" : "Install Apple's container CLI: brew install container — then container system kernel set --recommended")
-                        .font(WT.mono(9.5, .medium))
-                        .foregroundStyle(controller.modelVMRuntimeAvailable ? WT.text3 : WT.red)
-                        .multilineTextAlignment(.trailing)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: 260, alignment: .trailing)
+                    Text(vm.pageLabel)
+                        .font(.system(size: 15.5, weight: .semibold)).tracking(-0.15)
+                        .foregroundStyle(WT.text).lineLimit(2)
+                    if !vm.browserURL.isEmpty && vm.browserURL != "about:blank" {
+                        Text(vm.browserURL)
+                            .font(WT.mono(10.5, .medium)).foregroundStyle(WT.text3)
+                            .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+                    }
+                    Text(vm.detail)
+                        .font(.system(size: 12)).foregroundStyle(WT.text2)
+                        .lineSpacing(2).fixedSize(horizontal: false, vertical: true)
+                    Divider().overlay(WT.line)
+                    VStack(alignment: .leading, spacing: 5) {
+                        specRow("System", vm.os)
+                        specRow("Runtime", "\(vm.runtime) · no Docker")
+                        specRow("Machine", "\(vm.cpus) CPUs · \(vm.memoryText) RAM")
+                        specRow("Browser", vm.browser)
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        WTCaps(text: "Workspace", size: 8.5)
+                        Text("\(vm.workspacePath) ⇄ \(vm.workspaceHost)")
+                            .font(WT.mono(10, .medium)).foregroundStyle(WT.text2)
+                            .lineLimit(2).truncationMode(.middle).textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 2)
+                    HStack(spacing: 8) {
+                        if vm.running {
+                            WTButton(title: "Stop", icon: "stop.fill", kind: .ghost, height: 30) {
+                                Task { await controller.stopLinuxVM() }
+                            }
+                        } else if vm.state == "building_image" || vm.state == "starting" {
+                            WTButton(title: "Starting…", icon: "hourglass", kind: .ghost, height: 30) {
+                                Task { await controller.refreshLinuxVM() }
+                            }
+                        } else {
+                            WTButton(title: vm.state == "stopped" ? "Start Linux VM" : "Build & start Linux VM", icon: "play.fill", kind: .approve, height: 30) {
+                                Task { await controller.startLinuxVM() }
+                            }
+                        }
+                        WTButton(title: "Reveal workspace", icon: "folder", kind: .ghost, height: 30) {
+                            controller.revealLinuxVMWorkspace()
+                        }
+                        .disabled(vm.workspaceHost.isEmpty)
+                    }
                 }
+                .frame(width: 330, alignment: .leading)
             }
         }
         .padding(16)
@@ -2898,19 +3019,94 @@ struct WTModelsView: View {
         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(WT.line2, lineWidth: 1))
     }
 
+    private var placeholderText: String {
+        switch vm.state {
+        case "running": return "Waiting for the browser's first frame…"
+        case "building_image": return "Building the image (Python 3.12 + Chromium) — one time, a few minutes…"
+        case "starting": return "Booting the Linux VM…"
+        case "error": return "The Linux VM reported an error — details on the right."
+        case "stopped": return "Start the Linux VM to open its browser and shell."
+        default: return "Build and start the Linux VM to open its browser and shell."
+        }
+    }
+
+    private func specRow(_ label: String, _ value: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(label.uppercased())
+                .font(WT.mono(8.5, .bold)).tracking(1.1).foregroundStyle(WT.text3)
+                .frame(width: 62, alignment: .leading)
+            Text(value)
+                .font(WT.mono(10.5, .medium)).foregroundStyle(WT.text2)
+                .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var historyCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                WTCaps(text: "Recent commands")
+                Spacer()
+                WTCaps(text: "\(vm.history.count) of 8 kept", size: 9)
+            }
+            if vm.history.isEmpty {
+                Text(vm.running
+                     ? "No commands yet — ask Vezir: “Open example.com in the Linux VM” or “Run uname -a in the Linux VM”."
+                     : "Start the Linux VM; every shell command and browser step Vezir runs will be listed here.")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(WT.text2)
+                    .lineSpacing(2.2)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(vm.history.enumerated()), id: \.element.id) { index, item in
+                        if index > 0 { Divider().overlay(WT.line) }
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                Text(item.sourceLabel)
+                                    .font(WT.mono(8.5, .bold)).tracking(1.1)
+                                    .foregroundStyle(WT.amber)
+                                    .frame(width: 56, alignment: .leading)
+                                Text(item.command)
+                                    .font(WT.mono(11, .semibold)).foregroundStyle(WT.text)
+                                    .lineLimit(2).textSelection(.enabled)
+                                Spacer(minLength: 6)
+                                Text(item.statusLabel)
+                                    .font(WT.mono(9, .bold)).tracking(0.8)
+                                    .foregroundStyle(item.statusColor)
+                                Text("\(item.durationMs) ms")
+                                    .font(WT.mono(9, .medium)).foregroundStyle(WT.text3)
+                                    .frame(width: 52, alignment: .trailing)
+                            }
+                            if !item.output.isEmpty {
+                                Text(item.output)
+                                    .font(WT.mono(10.5, .regular)).foregroundStyle(WT.text2)
+                                    .lineLimit(2).lineSpacing(1.8)
+                                    .padding(.leading, 64)
+                            }
+                        }
+                        .padding(.vertical, 9)
+                    }
+                }
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .wtPanel(padding: 0)
+    }
+
     private var vezirCard: some View {
         VStack(alignment: .leading, spacing: 9) {
             HStack {
-                WTCaps(text: "Connect Vezir")
+                WTCaps(text: "How Vezir uses it")
                 Spacer()
-                WTCaps(text: "3 steps · same Wi-Fi", size: 9)
+                WTCaps(text: "API + on-device models · MCP", size: 9)
             }
-            modelStep("1", "In Vezir open Settings › API providers, tap Add and choose Linux VM.")
-            modelStep("2", "Paste the endpoint and API key from above — the key is the same bearer token vzrmcp uses.")
-            modelStep("3", "Pick the model id from a READY card below (for example qwen2.5-1.5b-instruct) as the API mode target.")
+            step("1", "Ask Vezir — any API model or the on-device model: “Open example.com in the Linux VM and tell me what it says” or “Run uname -a in the Linux VM”.")
+            step("2", "Vezir calls this bridge's vm_* and browser_* tools over MCP. Its preview card shows the Linux VM's browser screen while it works; tap the card to go full screen.")
+            step("3", "Files written under /workspace stay on this Mac: \(vm.workspaceHost.isEmpty ? "~/Library/Application Support/vzrmcp/VirtualMachine/workspace" : vm.workspaceHost).")
             HStack(alignment: .top, spacing: 7) {
                 Image(systemName: "sparkles").font(.system(size: 10.5, weight: .semibold)).foregroundStyle(WT.amber).padding(.top, 2)
-                Text("Vezir can start and stop these Linux VMs itself — the bridge exposes model_vm_list, model_vm_start, model_vm_stop and model_vm_logs over MCP.")
+                Text("Tools over MCP (24 total): vm_status, vm_start, vm_stop, vm_exec, vm_read_file, vm_write_file, vm_list_files, browser_open, browser_read, browser_click, browser_type, browser_scroll, browser_eval.")
                     .font(.system(size: 11.5))
                     .foregroundStyle(WT.text2)
                     .lineSpacing(1.8)
@@ -2923,136 +3119,11 @@ struct WTModelsView: View {
         .wtPanel(padding: 0)
     }
 
-    private func modelStep(_ n: String, _ text: String) -> some View {
+    private func step(_ n: String, _ text: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 9) {
             Text(n).font(WT.mono(9.5, .bold)).foregroundStyle(WT.amber).frame(width: 15, alignment: .leading)
             Text(text).font(.system(size: 12.5)).foregroundStyle(WT.text2).lineSpacing(2.2).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
-        }
-    }
-}
-
-struct WTModelCard: View {
-    let model: ModelVM
-    let onStart: () -> Void
-    let onStop: () -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .center, spacing: 11) {
-                ZStack {
-                    Circle().fill(model.stateColor.opacity(0.12))
-                    Circle().strokeBorder(model.stateColor.opacity(0.4), lineWidth: 1)
-                    Image(systemName: "cpu").font(.system(size: 15, weight: .medium)).foregroundStyle(model.stateColor)
-                }
-                .frame(width: 36, height: 36)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(model.name).font(.system(size: 15.5, weight: .semibold)).tracking(-0.15).foregroundStyle(WT.text)
-                    Text(model.specsText).font(WT.mono(10.5, .medium)).foregroundStyle(WT.text3).lineLimit(1)
-                }
-                Spacer(minLength: 8)
-                Text(model.stateLabel)
-                    .font(WT.mono(9.5, .bold))
-                    .tracking(1.0)
-                    .foregroundStyle(model.stateColor)
-                    .padding(.horizontal, 8)
-                    .frame(height: 24)
-                    .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(model.stateColor.opacity(0.10)))
-                    .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(model.stateColor.opacity(0.42), lineWidth: 1))
-            }
-
-            Text(model.summary)
-                .font(.system(size: 12.5))
-                .foregroundStyle(WT.text2)
-                .lineSpacing(2.2)
-                .fixedSize(horizontal: false, vertical: true)
-
-            if model.state == "downloading" || model.state == "pulling_image" {
-                VStack(alignment: .leading, spacing: 6) {
-                    GeometryReader { g in
-                        ZStack(alignment: .leading) {
-                            Capsule().fill(WT.line2)
-                            Capsule().fill(WT.amber).frame(width: max(4, g.size.width * CGFloat(model.progress ?? 0)))
-                        }
-                    }
-                    .frame(height: 4)
-                    Text(model.detail)
-                        .font(WT.mono(10.5, .medium))
-                        .foregroundStyle(WT.text2)
-                        .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            } else if model.state == "error" {
-                HStack(alignment: .top, spacing: 8) {
-                    Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 11, weight: .semibold)).foregroundStyle(WT.red).padding(.top, 1)
-                    Text(model.detail)
-                        .font(WT.mono(10.5, .medium))
-                        .foregroundStyle(WT.red)
-                        .lineSpacing(2)
-                        .textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(WT.redSoft))
-                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(WT.redLine, lineWidth: 1))
-            } else {
-                Text(model.detail)
-                    .font(WT.mono(10.5, .medium))
-                    .foregroundStyle(WT.text3)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            HStack(spacing: 8) {
-                if model.ready {
-                    HStack(spacing: 6) {
-                        WTCaps(text: "Model id", size: 8.5)
-                        Text(model.alias).font(WT.mono(11, .semibold)).foregroundStyle(WT.text).textSelection(.enabled)
-                    }
-                    .padding(.horizontal, 9)
-                    .frame(height: 27)
-                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(WT.card2))
-                    .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(WT.line, lineWidth: 1))
-                }
-                Spacer(minLength: 6)
-                if model.ready {
-                    WTButton(title: "Stop", icon: "stop.fill", kind: .ghost, height: 32, action: onStop)
-                } else if model.busy {
-                    Button(action: onStop) {
-                        HStack(spacing: 6) {
-                            Image(systemName: "xmark").font(.system(size: 10.5, weight: .semibold))
-                            Text(model.state == "downloading" ? "Cancel download" : "Stop").font(.system(size: 12.5, weight: .semibold))
-                        }
-                        .foregroundStyle(WT.text)
-                        .padding(.horizontal, 13)
-                        .frame(height: 32)
-                        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.clear))
-                        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(WT.line2, lineWidth: 1))
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                } else {
-                    WTButton(
-                        title: model.state == "stopped" ? "Start in Linux VM" : "Download & start",
-                        icon: model.state == "stopped" ? "play.fill" : "arrow.down.circle",
-                        kind: model.state == "stopped" ? .approve : .primary,
-                        height: 32,
-                        action: onStart
-                    )
-                }
-            }
-        }
-        .padding(15)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(LinearGradient(colors: [WT.card, Color(hex: 0x0C131E)], startPoint: .top, endPoint: .bottom))
-        )
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(model.ready ? WT.greenLine : WT.line2, lineWidth: 1))
-        .overlay(alignment: .leading) {
-            RoundedRectangle(cornerRadius: 1.5).fill(model.stateColor).frame(width: 2).padding(.vertical, 1)
         }
     }
 }
@@ -3087,7 +3158,7 @@ struct WatchtowerRootView: View {
         guard let arg = CommandLine.arguments.first(where: { $0.hasPrefix("--tab=") }) else { return .live }
         switch arg.replacingOccurrences(of: "--tab=", with: "").lowercased() {
         case "guard": return .guardTab
-        case "models": return .models
+        case "vm", "models": return .vm
         case "connect": return .connect
         case "feed": return .feed
         case "logs": return .logs
@@ -3336,8 +3407,8 @@ struct WatchtowerRootView: View {
             )
         case .guardTab:
             WTGuardView(controller: controller, shortcutsEnabled: !overlayOpen)
-        case .models:
-            WTModelsView(controller: controller)
+        case .vm:
+            WTLinuxVMView(controller: controller)
         case .connect:
             WTConnectView(controller: controller)
         case .feed:
@@ -3359,7 +3430,7 @@ struct WatchtowerRootView: View {
                 Text(verbatim: "port \(controller.port)").font(WT.mono(10, .medium)).foregroundStyle(WT.text3)
             }
             Spacer(minLength: 8)
-            Text(verbatim: "MCP /mcp · 15 tools · redactor ON · \(controller.redactionCount) masked")
+            Text(verbatim: "MCP /mcp · 24 tools · redactor ON · \(controller.redactionCount) masked")
                 .font(WT.mono(10, .medium))
                 .foregroundStyle(WT.text3)
                 .lineLimit(1)
@@ -3384,7 +3455,7 @@ struct WatchtowerRootView: View {
         var list: [WTCommand] = []
         list.append(WTCommand(group: "Navigate", label: "Go to Live", icon: "iphone.gen3", hint: "⌘1", run: { tab = .live }))
         list.append(WTCommand(group: "Navigate", label: "Go to Guard", icon: "checkmark.shield", hint: "⌘2", run: { tab = .guardTab }))
-        list.append(WTCommand(group: "Navigate", label: "Go to Models", icon: "cpu", hint: "⌘3", run: { tab = .models }))
+        list.append(WTCommand(group: "Navigate", label: "Go to Linux VM", icon: "cpu", hint: "⌘3", run: { tab = .vm }))
         list.append(WTCommand(group: "Navigate", label: "Go to Connect", icon: "qrcode", hint: "⌘4", run: { tab = .connect }))
         list.append(WTCommand(group: "Navigate", label: "Go to Feed", icon: "waveform.path.ecg", hint: "⌘5", run: { tab = .feed }))
         list.append(WTCommand(group: "Navigate", label: "Go to Logs", icon: "terminal", hint: "⌘6", run: { tab = .logs }))
@@ -3402,12 +3473,13 @@ struct WatchtowerRootView: View {
         list.append(WTCommand(group: "Bridge", label: "Copy bearer token", icon: "key", hint: "", run: { controller.copy(controller.authToken, label: "Bearer token") }))
         list.append(WTCommand(group: "Bridge", label: "Open web console in Safari", icon: "safari", hint: "", run: { controller.openInBrowser() }))
 
-        for m in controller.modelVMs where m.state != "ready" && !m.busy {
-            list.append(WTCommand(group: "Linux VM", label: "Start \(m.name) in a Linux VM", icon: "play.circle", hint: "", run: { Task { await controller.startModelVM(m.id) } }))
+        if controller.linuxVM.running {
+            list.append(WTCommand(group: "Linux VM", label: "Stop the Linux VM", icon: "stop.circle", hint: "", run: { Task { await controller.stopLinuxVM() } }))
+        } else {
+            list.append(WTCommand(group: "Linux VM", label: "Start the Linux VM (Apple container)", icon: "play.circle", hint: "", run: { Task { await controller.startLinuxVM() } }))
         }
-        if let ready = controller.modelVMs.first(where: { $0.ready }) {
-            list.append(WTCommand(group: "Linux VM", label: "Stop \(ready.name)", icon: "stop.circle", hint: "", run: { Task { await controller.stopModelVM(ready.id) } }))
-            list.append(WTCommand(group: "Linux VM", label: "Copy model endpoint", icon: "link", hint: "", run: { controller.copy(controller.modelVMBaseURL, label: "Model endpoint") }))
+        if !controller.linuxVM.workspaceHost.isEmpty {
+            list.append(WTCommand(group: "Linux VM", label: "Reveal Linux VM workspace", icon: "folder", hint: "", run: { controller.revealLinuxVMWorkspace() }))
         }
         return list
     }
@@ -3707,43 +3779,52 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let path = args[si + 1]
             let demo = args.contains("--demo")
             controller.start()
-            let startModel = args.first(where: { $0.hasPrefix("--start-model=") }).map { String($0.dropFirst("--start-model=".count)) }
-            self.awaitSnapshotReady(path: path, demo: demo, autoStart: autoStart, started: Date(), startModel: startModel, modelRequested: false, modelDeadline: nil)
+            let startVM = args.contains("--start-vm")
+            self.awaitSnapshotReady(path: path, demo: demo, autoStart: autoStart, started: Date(), waitVM: startVM, vmRequested: false, vmDeadline: nil)
         } else if autoStart {
             controller.start()
         }
     }
 
-    private func awaitSnapshotReady(path: String, demo: Bool, autoStart: Bool, started: Date, startModel: String?, modelRequested: Bool, modelDeadline: Date?) {
+    private func awaitSnapshotReady(path: String, demo: Bool, autoStart: Bool, started: Date, waitVM: Bool, vmRequested: Bool, vmDeadline: Date?) {
         let elapsed = Date().timeIntervalSince(started)
         let ready = !controller.devices.isEmpty && elapsed > 4.0
         if !ready && elapsed < 14.0 {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                self.awaitSnapshotReady(path: path, demo: demo, autoStart: autoStart, started: started, startModel: startModel, modelRequested: modelRequested, modelDeadline: modelDeadline)
+                self.awaitSnapshotReady(path: path, demo: demo, autoStart: autoStart, started: started, waitVM: waitVM, vmRequested: vmRequested, vmDeadline: vmDeadline)
             }
             return
         }
-        // Debug snapshot can wait for a Linux VM model to come up so the Models page is captured live.
-        if let id = startModel {
-            let deadline = modelDeadline ?? Date().addingTimeInterval(50)
-            let modelReady = controller.modelVMs.contains(where: { $0.id == id && $0.ready })
-            if !modelRequested {
-                Task { await controller.startModelVM(id) }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
-                    self.awaitSnapshotReady(path: path, demo: demo, autoStart: autoStart, started: started, startModel: id, modelRequested: true, modelDeadline: deadline)
+        // Debug snapshot can wait for the Linux VM (and its browser screen) so the VM page is captured live.
+        if waitVM {
+            let deadline = vmDeadline ?? Date().addingTimeInterval(90)
+            let running = controller.linuxVM.running
+            if !vmRequested && !running {
+                Task { await controller.startLinuxVM() }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                    self.awaitSnapshotReady(path: path, demo: demo, autoStart: autoStart, started: started, waitVM: waitVM, vmRequested: true, vmDeadline: deadline)
                 }
                 return
             }
-            if !modelReady && Date() < deadline {
-                Task { await controller.refreshModelVMs() }
+            if !running && Date() < deadline {
+                Task { await controller.refreshLinuxVM() }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-                    self.awaitSnapshotReady(path: path, demo: demo, autoStart: autoStart, started: started, startModel: id, modelRequested: true, modelDeadline: deadline)
+                    self.awaitSnapshotReady(path: path, demo: demo, autoStart: autoStart, started: started, waitVM: waitVM, vmRequested: true, vmDeadline: deadline)
+                }
+                return
+            }
+            if running {
+                Task {
+                    await controller.refreshLinuxVMScreen()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                        self.awaitSnapshotReady(path: path, demo: demo, autoStart: autoStart, started: started, waitVM: false, vmRequested: true, vmDeadline: deadline)
+                    }
                 }
                 return
             }
         }
         if demo { controller.applySnapshotDemoState() }
-        DispatchQueue.main.asyncAfter(deadline: .now() + (startModel == nil ? 1.0 : 1.4)) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + (waitVM ? 1.4 : 1.0)) {
             self.writeSnapshot(to: path)
             if !autoStart { self.controller.stop() }
             NSApp.terminate(nil)

@@ -27,10 +27,12 @@ vzrmcp exposes three consistent control interfaces backed by the exact same `pho
 | `POST` | `/api/v1/approvals/decide` | Approves or rejects a pending ticket (`{"ticket_id":"...","approve":true}`) |
 | `GET` / `POST` | `/api/v1/vezir/envelope` | Native Vezir Bridge envelope (`heartbeat`, `tools_list`, `tool_call` → `tool_result`) |
 | `GET` | `/api/v1/frame.jpg` | Latest live phone frame (see Preview stream below) |
-| `GET` | `/api/v1/models` | Linux VM model catalog: per-model state (`not_downloaded`, `downloading`, `pulling_image`, `starting`, `ready`, `stopped`, `error`), download progress, runtime availability and the OpenAI-compatible base URL |
-| `POST` | `/api/v1/models/start` | Start a catalog model in its own Apple-container Linux VM (`{"id":"qwen2.5-1.5b"}`); first start downloads the GGUF and the llama.cpp image in the background |
-| `POST` | `/api/v1/models/stop` | Stop a model's Linux VM (`{"id":"qwen2.5-1.5b"}`) or cancel its download |
-| `GET` | `/api/v1/models/logs?id=<id>&lines=<n>` | Trailing logs from the model VM container (or the download/image-pull log) |
+| `GET` | `/api/v1/vm` | Linux VM machine status: runtime (Apple container CLI, image, port), state (`not_created`, `building_image`, `starting`, `running`, `stopped`, `error`), specs (2 CPUs, 1 GB RAM, Linux arm64, Chromium), shared `/workspace`, current browser page and the last 8 commands (oldest → newest) |
+| `POST` | `/api/v1/vm/start` | Build the VM image if needed and boot the Linux VM; poll `/api/v1/vm` until `state` is `running` |
+| `POST` | `/api/v1/vm/stop` | Stop the Linux VM (the `/workspace` files and history stay on the Mac) |
+| `POST` | `/api/v1/vm/exec` | Run a shell command in the VM: `{"command":"uname -a","timeout_s":30,"cwd":"sub"}` (timeout 1–120 s, output capped near 24 KB) |
+| `POST` | `/api/v1/vm/browser` | Drive the VM's headless Chromium: `{"action":"open"\|"read"\|"click"\|"type"\|"scroll"\|"eval"\|"back"\|"reload", …}` |
+| `GET` | `/api/v1/vm/screen` | Latest Chromium screenshot as `image/png` (1280×800), 404 until the browser answers |
 
 ### Live preview stream (`GET /api/v1/frame.jpg`)
 
@@ -89,10 +91,19 @@ All coordinates use a resolution-independent **`0..1000` normalized grid** (`[x1
 | `phone_recipe_delete` | `false` | `true` | Delete a saved recipe by name |
 | `phone_approve` | `false` | `true` | Approve or reject a pending Policy Firewall ticket |
 | `phone_policy_status` | `true` | `false` | List pending human-approval tickets |
-| `model_vm_list` | `true` | `false` | List LLM models runnable in Apple-container Linux VMs (states, resources, OpenAI-compatible base URL) |
-| `model_vm_start` | `false` | `false` | Start a catalog model in its own Linux VM and expose `/v1` (downloads the GGUF + llama.cpp image on first use) |
-| `model_vm_stop` | `false` | `false` | Stop a model VM (or cancel its download); the downloaded model stays on disk |
-| `model_vm_logs` | `true` | `false` | Show recent logs from a model VM / its download or image pull |
+| `vm_status` | `true` | `false` | Linux VM machine on the Mac: state, specs, `/workspace`, browser page and recent commands |
+| `vm_start` | `false` | `false` | Build the image if needed (first time, minutes) and boot the Linux VM (Apple container) |
+| `vm_stop` | `false` | `false` | Stop the Linux VM; `/workspace` files stay on the Mac |
+| `vm_exec` | `false` | `false` | Run a non-interactive shell command inside the VM (`command`, optional `timeout_s`, `cwd`) |
+| `vm_read_file` | `true` | `false` | Read a text file from `/workspace` (relative path, up to 200 KB) |
+| `vm_write_file` | `false` | `false` | Write a text file (up to 200 KB) into `/workspace` |
+| `vm_list_files` | `true` | `false` | List files and folders under `/workspace` |
+| `browser_open` | `false` | `false` | Open a URL in the VM's headless Chromium (visible in Vezir's preview card) |
+| `browser_read` | `true` | `false` | Read the current page's url, title and visible text |
+| `browser_click` | `false` | `false` | Click an element by CSS `selector` or visible `text` |
+| `browser_type` | `false` | `false` | Fill a field (`selector` or `text`) with `value`; `submit` presses Enter |
+| `browser_scroll` | `false` | `false` | Scroll the page by `dy` pixels |
+| `browser_eval` | `false` | `false` | Evaluate JavaScript in the page and return its JSON result |
 
 ### Multi-step `phone_task`
 
@@ -107,9 +118,9 @@ Agents that switch apps lose foreground on the same phone (for example Vezir dri
 | `assert_text` | `text`, `timeout_ms` (default 1200, max 15000) | Like `wait_for_text`, but a quick screen assertion: fails the step when the expected label is absent |
 | `scroll_to_text` | `text`, `direction` (default `down`), `max_scrolls` (default 3, max 8) | Swipes until an element containing `text` appears, reports how many scrolls it took |
 
-### Linux VM models (Apple containers)
+### Linux VM sandbox (Apple containers)
 
-`phoned serve` can host local GGUF models in **Apple `container` micro-VMs** (no Docker): one VM per model running `ghcr.io/ggml-org/llama.cpp:server` on `linux/arm64`, with the model bind-mounted read-only from `~/Library/Application Support/vzrmcp/Models` (override `VZRMCP_MODELS_DIR`). Each VM publishes port `7755` (override `VZRMCP_MODEL_PORT`) and serves the OpenAI-compatible API at `http://<mac-lan-ip>:7755/v1`, protected by the bridge bearer token (`--api-key`). The catalog lives in `crates/phoned/src/models.rs` (`qwen2.5-1.5b`, `qwen2.5-3b`, `qwen2.5-7b`); `model_vm_start`/`-stop`/`-logs`/`-list` are the MCP tools and `/api/v1/models*` the REST equivalents. This module is separate from `phone_*` tools: it does not touch the Policy Firewall. Setup once: `brew install container` and `container system kernel set --recommended`.
+`phoned serve` can run one persistent Linux VM machine in **Apple `container` micro-VMs** (no Docker, `linux/arm64`): Debian with a Python 3.12 shell and headless Chromium (Playwright). The image `vzrmcp-linux-vm:latest` is built on first start from `crates/phoned/assets/linux_vm/Dockerfile` (`container build --dns 1.1.1.1`; a few minutes, one time). The VM runs with 2 CPUs, 1 GB RAM and `--dns 1.1.1.1`; `/workspace` is bind-mounted from `~/Library/Application Support/vzrmcp/VirtualMachine/workspace`, and `.vzrmcp/browser_bridge.py` (embedded in `crates/phoned/src/linux_vm.rs`) is the container's main process. The browser bridge listens on container port 9223, published **only on `127.0.0.1:9223`** of the Mac. The most recent 8 commands persist in `VirtualMachine/history.json` (oldest → newest in `machine.history`). Override the state folder with `VZRMCP_VM_DIR` and the loopback bridge port with `VZRMCP_VM_BRIDGE_PORT`. Tools: the 13 `vm_*` / `browser_*` entries above; REST: `/api/v1/vm*`. This module is separate from the `phone_*` tools: it does not touch the Policy Firewall and never automates the phone. Setup once: `brew install container` and `container system kernel set --recommended`.
 
 ### Recipes
 
