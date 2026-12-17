@@ -77,6 +77,10 @@ pub struct LinuxVmHost {
     activity: Mutex<Activity>,
     history: Mutex<Vec<HistoryEntry>>,
     screen: Mutex<Option<(Vec<u8>, Instant)>>,
+    /// Milliseconds timestamp of the last screen-changing browser action, so
+    /// clients polling the preview card only refetch the screenshot when the
+    /// page could have changed.
+    screen_rev: Mutex<u64>,
 }
 
 impl LinuxVmHost {
@@ -94,6 +98,7 @@ impl LinuxVmHost {
             activity: Mutex::new(Activity::Idle),
             history: Mutex::new(Vec::new()),
             screen: Mutex::new(None),
+            screen_rev: Mutex::new(0),
         };
         let loaded = host.load_history();
         *host.history.lock().unwrap() = loaded;
@@ -286,6 +291,7 @@ impl LinuxVmHost {
             ("browser_url", JsonValue::String(browser_url)),
             ("browser_title", JsonValue::String(browser_title)),
             ("screen_available", JsonValue::Bool(screen_available)),
+            ("screen_rev", JsonValue::Number(self.screen_rev.lock().unwrap().clone() as f64)),
             ("workspace_path", JsonValue::String(WORKSPACE_MOUNT.into())),
             ("workspace_host", JsonValue::String(self.workspace.display().to_string())),
             ("history", JsonValue::Array(history)),
@@ -744,9 +750,12 @@ impl LinuxVmHost {
                 };
                 if action != "screenshot" {
                     self.record("browser", &label, None, 0, false, ok, &summary);
-                    if action == "open" || action == "click" || action == "type" || action == "back" || action == "reload" || action == "scroll" || action == "eval" {
+                    if ok && (action == "open" || action == "click" || action == "type" || action == "back" || action == "reload" || action == "scroll" || action == "eval") {
                         if let Ok(mut s) = self.screen.lock() {
                             *s = None;
+                        }
+                        if let Ok(mut rev) = self.screen_rev.lock() {
+                            *rev = now_millis();
                         }
                     }
                 }
@@ -842,6 +851,13 @@ pub fn safe_rel_path(raw: &str) -> Result<PathBuf, String> {
         out.push(seg);
     }
     Ok(out)
+}
+
+fn now_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 fn now_secs() -> f64 {
@@ -1134,6 +1150,7 @@ mod tests {
         assert_eq!(machine.get("state").and_then(|v| v.as_str()), Some("not_created"));
         assert_eq!(machine.get("cpus").and_then(|v| v.as_u64()), Some(DEFAULT_CPUS as u64));
         assert_eq!(machine.get("workspace_path").and_then(|v| v.as_str()), Some(WORKSPACE_MOUNT));
+        assert_eq!(machine.get("screen_rev").and_then(|v| v.as_u64()), Some(0));
         assert!(host.exec(&json::parse(r#"{"command":"uname -a"}"#).unwrap())
             .get("error")
             .and_then(|v| v.as_str())

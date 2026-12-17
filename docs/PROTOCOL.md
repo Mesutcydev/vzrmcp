@@ -27,7 +27,7 @@ vzrmcp exposes three consistent control interfaces backed by the exact same `pho
 | `POST` | `/api/v1/approvals/decide` | Approves or rejects a pending ticket (`{"ticket_id":"...","approve":true}`) |
 | `GET` / `POST` | `/api/v1/vezir/envelope` | Native Vezir Bridge envelope (`heartbeat`, `tools_list`, `tool_call` → `tool_result`) |
 | `GET` | `/api/v1/frame.jpg` | Latest live phone frame (see Preview stream below) |
-| `GET` | `/api/v1/vm` | Linux VM machine status: runtime (Apple container CLI, image, port), state (`not_created`, `building_image`, `starting`, `running`, `stopped`, `error`), specs (2 CPUs, 1 GB RAM, Linux arm64, Chromium), shared `/workspace`, current browser page and the last 8 commands (oldest → newest) |
+| `GET` | `/api/v1/vm` | Linux VM machine status: runtime (Apple container CLI, image, port), state (`not_created`, `building_image`, `starting`, `running`, `stopped`, `error`), specs (2 CPUs, 1 GB RAM, Linux arm64, Chromium), shared `/workspace`, current browser page, `screen_rev` (ms of the last screen-changing browser action; refetch `/api/v1/vm/screen` only when it changes) and the last 8 commands (oldest → newest) |
 | `POST` | `/api/v1/vm/start` | Build the VM image if needed and boot the Linux VM; poll `/api/v1/vm` until `state` is `running` |
 | `POST` | `/api/v1/vm/stop` | Stop the Linux VM (the `/workspace` files and history stay on the Mac) |
 | `POST` | `/api/v1/vm/exec` | Run a shell command in the VM: `{"command":"uname -a","timeout_s":30,"cwd":"sub"}` (timeout 1–120 s, output capped near 24 KB) |
