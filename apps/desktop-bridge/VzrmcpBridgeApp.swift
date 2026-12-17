@@ -247,6 +247,58 @@ struct VisualEffectSurface: NSViewRepresentable {
 // MARK: - Bridge Server + Live Device Controller
 
 @MainActor
+// MARK: - Linux VM Models (Apple containers)
+
+struct ModelVM: Identifiable, Equatable {
+    let id: String
+    let name: String
+    let params: String
+    let quant: String
+    let alias: String
+    let summary: String
+    let bytes: Double
+    let memoryMB: Int
+    let context: Int
+    let state: String
+    let detail: String
+    let downloaded: Bool
+    let downloadedBytes: Double
+    let progress: Double?
+    let ready: Bool
+    let running: Bool
+
+    var busy: Bool { state == "downloading" || state == "pulling_image" || state == "starting" }
+
+    var stateLabel: String {
+        switch state {
+        case "ready": return "READY"
+        case "starting": return "STARTING"
+        case "downloading": return "DOWNLOADING \(Int(((progress ?? 0) * 100).rounded()))%"
+        case "pulling_image": return "PULLING IMAGE"
+        case "stopped": return "STOPPED"
+        case "error": return "ERROR"
+        default: return "NOT DOWNLOADED"
+        }
+    }
+
+    var stateColor: Color {
+        switch state {
+        case "ready": return WT.green
+        case "starting": return WT.cyan
+        case "downloading", "pulling_image": return WT.amber
+        case "error": return WT.red
+        case "stopped": return WT.text2
+        default: return WT.text3
+        }
+    }
+
+    var sizeText: String { String(format: "%.2f GB", bytes / 1_000_000_000.0) }
+
+    var specsText: String {
+        "\(params) · \(quant) · \(sizeText) · \(memoryMB / 1024) GB RAM · \(context / 1024)K ctx"
+    }
+}
+
 final class BridgeServerController: ObservableObject {
     @Published var isRunning = false
     @Published var port: Int = 7740
@@ -272,6 +324,12 @@ final class BridgeServerController: ObservableObject {
     @Published var logs: [String] = []
     @Published var tapRipples: [TapRipple] = []
     @Published var lastTicketReplay: [String: (action: String, ref: String, label: String)] = [:]
+
+    // Linux VM models (Apple containers)
+    @Published var modelVMs: [ModelVM] = []
+    @Published var modelVMBaseURL: String = ""
+    @Published var modelVMRuntimeAvailable: Bool = true
+    @Published var modelVMImagePresent: Bool = false
 
     var onStateChange: ((Bool) -> Void)?
 
@@ -433,6 +491,8 @@ final class BridgeServerController: ObservableObject {
         liveFrame = nil
         observedNodes = []
         pendingApprovals = []
+        modelVMs = []
+        modelVMBaseURL = ""
         statusCaption = "Standby"
         onStateChange?(false)
         recordEvent(icon: "power.circle.fill", tint: .secondary, title: "Bridge stopped", detail: nil)
@@ -698,6 +758,59 @@ final class BridgeServerController: ObservableObject {
         }
     }
 
+    // MARK: Linux VM Models (Apple containers)
+
+    func refreshModelVMs() async {
+        guard isRunning, let url = URL(string: "\(baseURL)/api/v1/models") else { return }
+        guard let (data, _) = try? await URLSession.shared.data(from: url),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+        await MainActor.run { self.applyModelVMPayload(obj) }
+    }
+
+    func startModelVM(_ id: String) async {
+        if let obj = await postJSON("/api/v1/models/start", body: ["id": id]) {
+            await MainActor.run { self.applyModelVMPayload(obj) }
+        }
+        await refreshModelVMs()
+    }
+
+    func stopModelVM(_ id: String) async {
+        if let obj = await postJSON("/api/v1/models/stop", body: ["id": id]) {
+            await MainActor.run { self.applyModelVMPayload(obj) }
+        }
+        await refreshModelVMs()
+    }
+
+    private func applyModelVMPayload(_ obj: [String: Any]) {
+        if let runtime = obj["runtime"] as? [String: Any] {
+            modelVMRuntimeAvailable = runtime["available"] as? Bool ?? false
+            modelVMImagePresent = runtime["image_present"] as? Bool ?? false
+        }
+        if let base = obj["openai_base_url"] as? String { modelVMBaseURL = base }
+        if let raw = obj["models"] as? [[String: Any]] {
+            modelVMs = raw.map { m in
+                ModelVM(
+                    id: m["id"] as? String ?? "",
+                    name: m["name"] as? String ?? "",
+                    params: m["params"] as? String ?? "",
+                    quant: m["quant"] as? String ?? "",
+                    alias: m["alias"] as? String ?? "",
+                    summary: m["summary"] as? String ?? "",
+                    bytes: m["bytes"] as? Double ?? 0,
+                    memoryMB: m["memory_mb"] as? Int ?? 0,
+                    context: m["context"] as? Int ?? 0,
+                    state: m["state"] as? String ?? "not_downloaded",
+                    detail: m["detail"] as? String ?? "",
+                    downloaded: m["downloaded"] as? Bool ?? false,
+                    downloadedBytes: m["downloaded_bytes"] as? Double ?? 0,
+                    progress: m["progress"] as? Double,
+                    ready: m["ready"] as? Bool ?? false,
+                    running: m["running"] as? Bool ?? false
+                )
+            }
+        }
+    }
+
     private func postJSON(_ path: String, body: [String: Any]) async -> [String: Any]? {
         guard isRunning, let url = URL(string: "\(baseURL)\(path)") else { return nil }
         var req = URLRequest(url: url)
@@ -904,7 +1017,7 @@ enum WT {
     static let ink = Color(hex: 0x04160C)
     static let amberInk = Color(hex: 0x1A1000)
 
-    static let appVersion: String = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "0.4.0"
+    static let appVersion: String = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "0.5.0"
 
     static func mono(_ size: CGFloat, _ weight: Font.Weight = .semibold) -> Font {
         .system(size: size, weight: weight, design: .monospaced)
@@ -912,7 +1025,7 @@ enum WT {
 }
 
 enum RailTab: String, CaseIterable, Identifiable {
-    case live, guardTab, connect, feed, logs
+    case live, guardTab, models, connect, feed, logs
 
     var id: String { rawValue }
 
@@ -920,6 +1033,7 @@ enum RailTab: String, CaseIterable, Identifiable {
         switch self {
         case .live: return "Live"
         case .guardTab: return "Guard"
+        case .models: return "Models"
         case .connect: return "Connect"
         case .feed: return "Feed"
         case .logs: return "Logs"
@@ -932,6 +1046,7 @@ enum RailTab: String, CaseIterable, Identifiable {
         switch self {
         case .live: return "iphone.gen3"
         case .guardTab: return "checkmark.shield"
+        case .models: return "cpu"
         case .connect: return "qrcode"
         case .feed: return "waveform.path.ecg"
         case .logs: return "terminal"
@@ -942,9 +1057,10 @@ enum RailTab: String, CaseIterable, Identifiable {
         switch self {
         case .live: return "1"
         case .guardTab: return "2"
-        case .connect: return "3"
-        case .feed: return "4"
-        case .logs: return "5"
+        case .models: return "3"
+        case .connect: return "4"
+        case .feed: return "5"
+        case .logs: return "6"
         }
     }
 
@@ -2489,7 +2605,7 @@ struct WTConnectView: View {
                         factRow("Bind", controller.bindLAN ? "0.0.0.0" : "127.0.0.1")
                         factRow("Device", controller.activeDevice?.name ?? "—")
                         factRow("Transport", controller.activeDevice?.wtTransportCode ?? "—")
-                        factRow("Tools", "7 · phone_observe … phone_approve")
+                        factRow("Tools", "15 · phone_observe … model_vm_start")
                         factRow("Version", WT.appVersion)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -2680,6 +2796,267 @@ struct WTLogsView: View {
     }
 }
 
+// MARK: - Models page (Linux VM via Apple containers)
+
+struct WTModelsView: View {
+    @ObservedObject var controller: BridgeServerController
+    private let ticker = Timer.publish(every: 1.5, on: .main, in: .common).autoconnect()
+
+    var body: some View {
+        WTPage(
+            eyebrow: "Linux VM models",
+            title: "Models",
+            subtitle: "Local GGUF models, each in its own Linux VM on this Mac — Apple containers, no Docker. Vezir reaches them over your Wi-Fi as an OpenAI-compatible provider.",
+            trailing: AnyView(runtimeChip)
+        ) {
+            endpointCard
+            VStack(alignment: .leading, spacing: 10) {
+                if controller.modelVMs.isEmpty {
+                    WTGuardEmpty(
+                        icon: "cpu",
+                        title: controller.isRunning ? "Reading the catalog…" : "Bridge offline",
+                        text: controller.isRunning ? "Asking phoned for the Linux VM model list." : "Start the bridge to see which models can run in a Linux VM.",
+                        tint: WT.text3
+                    )
+                } else {
+                    ForEach(controller.modelVMs) { model in
+                        WTModelCard(
+                            model: model,
+                            onStart: { Task { await controller.startModelVM(model.id) } },
+                            onStop: { Task { await controller.stopModelVM(model.id) } }
+                        )
+                    }
+                }
+            }
+            vezirCard
+        }
+        .task { await controller.refreshModelVMs() }
+        .onReceive(ticker) { _ in
+            Task { await controller.refreshModelVMs() }
+        }
+    }
+
+    private var runtimeChip: some View {
+        HStack(spacing: 7) {
+            Circle().fill(controller.modelVMRuntimeAvailable ? WT.green : WT.red).frame(width: 6, height: 6)
+            Text(controller.modelVMRuntimeAvailable ? "APPLE CONTAINER" : "CONTAINER CLI MISSING")
+                .font(WT.mono(9.5, .bold)).tracking(1.2)
+                .foregroundStyle(controller.modelVMRuntimeAvailable ? WT.green : WT.red)
+        }
+        .padding(.horizontal, 10).frame(height: 26)
+        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(controller.modelVMRuntimeAvailable ? WT.greenSoft : WT.redSoft))
+        .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(controller.modelVMRuntimeAvailable ? WT.greenLine : WT.redLine, lineWidth: 1))
+    }
+
+    private var endpointCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 16) {
+                VStack(alignment: .leading, spacing: 5) {
+                    WTCaps(text: "OpenAI-compatible endpoint", size: 9.5)
+                    if controller.modelVMBaseURL.isEmpty {
+                        Text("Start the bridge to load the endpoint").font(WT.mono(12, .medium)).foregroundStyle(WT.text3)
+                    } else {
+                        Text(controller.modelVMBaseURL)
+                            .font(WT.mono(14, .semibold))
+                            .foregroundStyle(WT.text)
+                            .textSelection(.enabled)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    Text(controller.modelVMs.contains(where: { $0.ready }) ? "Live now on port 7755 — use a READY model id below in Vezir." : "Port 7755 opens when a model reaches READY.")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(WT.text2)
+                        .lineSpacing(1.5)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 8)
+                VStack(alignment: .trailing, spacing: 7) {
+                    HStack(spacing: 7) {
+                        WTButton(title: "Copy endpoint", icon: "doc.on.doc", kind: .ghost, height: 27) {
+                            controller.copy(controller.modelVMBaseURL, label: "Model endpoint")
+                        }
+                        .disabled(controller.modelVMBaseURL.isEmpty)
+                        WTButton(title: "Copy API key", icon: "key", kind: .ghost, height: 27) {
+                            controller.copy(controller.authToken, label: "Bearer token")
+                        }
+                    }
+                    Text(controller.modelVMRuntimeAvailable ? "Key = the bridge bearer token" : "Install Apple's container CLI: brew install container — then container system kernel set --recommended")
+                        .font(WT.mono(9.5, .medium))
+                        .foregroundStyle(controller.modelVMRuntimeAvailable ? WT.text3 : WT.red)
+                        .multilineTextAlignment(.trailing)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: 260, alignment: .trailing)
+                }
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(LinearGradient(colors: [WT.card, Color(hex: 0x0D141F)], startPoint: .top, endPoint: .bottom))
+        )
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(WT.line2, lineWidth: 1))
+    }
+
+    private var vezirCard: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack {
+                WTCaps(text: "Connect Vezir")
+                Spacer()
+                WTCaps(text: "3 steps · same Wi-Fi", size: 9)
+            }
+            modelStep("1", "In Vezir open Settings › API providers, tap Add and choose Linux VM.")
+            modelStep("2", "Paste the endpoint and API key from above — the key is the same bearer token vzrmcp uses.")
+            modelStep("3", "Pick the model id from a READY card below (for example qwen2.5-1.5b-instruct) as the API mode target.")
+            HStack(alignment: .top, spacing: 7) {
+                Image(systemName: "sparkles").font(.system(size: 10.5, weight: .semibold)).foregroundStyle(WT.amber).padding(.top, 2)
+                Text("Vezir can start and stop these Linux VMs itself — the bridge exposes model_vm_list, model_vm_start, model_vm_stop and model_vm_logs over MCP.")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(WT.text2)
+                    .lineSpacing(1.8)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.top, 2)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .wtPanel(padding: 0)
+    }
+
+    private func modelStep(_ n: String, _ text: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 9) {
+            Text(n).font(WT.mono(9.5, .bold)).foregroundStyle(WT.amber).frame(width: 15, alignment: .leading)
+            Text(text).font(.system(size: 12.5)).foregroundStyle(WT.text2).lineSpacing(2.2).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+    }
+}
+
+struct WTModelCard: View {
+    let model: ModelVM
+    let onStart: () -> Void
+    let onStop: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center, spacing: 11) {
+                ZStack {
+                    Circle().fill(model.stateColor.opacity(0.12))
+                    Circle().strokeBorder(model.stateColor.opacity(0.4), lineWidth: 1)
+                    Image(systemName: "cpu").font(.system(size: 15, weight: .medium)).foregroundStyle(model.stateColor)
+                }
+                .frame(width: 36, height: 36)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(model.name).font(.system(size: 15.5, weight: .semibold)).tracking(-0.15).foregroundStyle(WT.text)
+                    Text(model.specsText).font(WT.mono(10.5, .medium)).foregroundStyle(WT.text3).lineLimit(1)
+                }
+                Spacer(minLength: 8)
+                Text(model.stateLabel)
+                    .font(WT.mono(9.5, .bold))
+                    .tracking(1.0)
+                    .foregroundStyle(model.stateColor)
+                    .padding(.horizontal, 8)
+                    .frame(height: 24)
+                    .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(model.stateColor.opacity(0.10)))
+                    .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(model.stateColor.opacity(0.42), lineWidth: 1))
+            }
+
+            Text(model.summary)
+                .font(.system(size: 12.5))
+                .foregroundStyle(WT.text2)
+                .lineSpacing(2.2)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if model.state == "downloading" || model.state == "pulling_image" {
+                VStack(alignment: .leading, spacing: 6) {
+                    GeometryReader { g in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(WT.line2)
+                            Capsule().fill(WT.amber).frame(width: max(4, g.size.width * CGFloat(model.progress ?? 0)))
+                        }
+                    }
+                    .frame(height: 4)
+                    Text(model.detail)
+                        .font(WT.mono(10.5, .medium))
+                        .foregroundStyle(WT.text2)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            } else if model.state == "error" {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 11, weight: .semibold)).foregroundStyle(WT.red).padding(.top, 1)
+                    Text(model.detail)
+                        .font(WT.mono(10.5, .medium))
+                        .foregroundStyle(WT.red)
+                        .lineSpacing(2)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(WT.redSoft))
+                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(WT.redLine, lineWidth: 1))
+            } else {
+                Text(model.detail)
+                    .font(WT.mono(10.5, .medium))
+                    .foregroundStyle(WT.text3)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            HStack(spacing: 8) {
+                if model.ready {
+                    HStack(spacing: 6) {
+                        WTCaps(text: "Model id", size: 8.5)
+                        Text(model.alias).font(WT.mono(11, .semibold)).foregroundStyle(WT.text).textSelection(.enabled)
+                    }
+                    .padding(.horizontal, 9)
+                    .frame(height: 27)
+                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(WT.card2))
+                    .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(WT.line, lineWidth: 1))
+                }
+                Spacer(minLength: 6)
+                if model.ready {
+                    WTButton(title: "Stop", icon: "stop.fill", kind: .ghost, height: 32, action: onStop)
+                } else if model.busy {
+                    Button(action: onStop) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "xmark").font(.system(size: 10.5, weight: .semibold))
+                            Text(model.state == "downloading" ? "Cancel download" : "Stop").font(.system(size: 12.5, weight: .semibold))
+                        }
+                        .foregroundStyle(WT.text)
+                        .padding(.horizontal, 13)
+                        .frame(height: 32)
+                        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.clear))
+                        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(WT.line2, lineWidth: 1))
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    WTButton(
+                        title: model.state == "stopped" ? "Start in Linux VM" : "Download & start",
+                        icon: model.state == "stopped" ? "play.fill" : "arrow.down.circle",
+                        kind: model.state == "stopped" ? .approve : .primary,
+                        height: 32,
+                        action: onStart
+                    )
+                }
+            }
+        }
+        .padding(15)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(LinearGradient(colors: [WT.card, Color(hex: 0x0C131E)], startPoint: .top, endPoint: .bottom))
+        )
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(model.ready ? WT.greenLine : WT.line2, lineWidth: 1))
+        .overlay(alignment: .leading) {
+            RoundedRectangle(cornerRadius: 1.5).fill(model.stateColor).frame(width: 2).padding(.vertical, 1)
+        }
+    }
+}
+
 // MARK: - Watchtower Root View
 
 struct WTCommand: Identifiable {
@@ -2710,6 +3087,7 @@ struct WatchtowerRootView: View {
         guard let arg = CommandLine.arguments.first(where: { $0.hasPrefix("--tab=") }) else { return .live }
         switch arg.replacingOccurrences(of: "--tab=", with: "").lowercased() {
         case "guard": return .guardTab
+        case "models": return .models
         case "connect": return .connect
         case "feed": return .feed
         case "logs": return .logs
@@ -2958,6 +3336,8 @@ struct WatchtowerRootView: View {
             )
         case .guardTab:
             WTGuardView(controller: controller, shortcutsEnabled: !overlayOpen)
+        case .models:
+            WTModelsView(controller: controller)
         case .connect:
             WTConnectView(controller: controller)
         case .feed:
@@ -2979,7 +3359,7 @@ struct WatchtowerRootView: View {
                 Text(verbatim: "port \(controller.port)").font(WT.mono(10, .medium)).foregroundStyle(WT.text3)
             }
             Spacer(minLength: 8)
-            Text(verbatim: "MCP /mcp · 7 tools · redactor ON · \(controller.redactionCount) masked")
+            Text(verbatim: "MCP /mcp · 15 tools · redactor ON · \(controller.redactionCount) masked")
                 .font(WT.mono(10, .medium))
                 .foregroundStyle(WT.text3)
                 .lineLimit(1)
@@ -3004,9 +3384,10 @@ struct WatchtowerRootView: View {
         var list: [WTCommand] = []
         list.append(WTCommand(group: "Navigate", label: "Go to Live", icon: "iphone.gen3", hint: "⌘1", run: { tab = .live }))
         list.append(WTCommand(group: "Navigate", label: "Go to Guard", icon: "checkmark.shield", hint: "⌘2", run: { tab = .guardTab }))
-        list.append(WTCommand(group: "Navigate", label: "Go to Connect", icon: "qrcode", hint: "⌘3", run: { tab = .connect }))
-        list.append(WTCommand(group: "Navigate", label: "Go to Feed", icon: "waveform.path.ecg", hint: "⌘4", run: { tab = .feed }))
-        list.append(WTCommand(group: "Navigate", label: "Go to Logs", icon: "terminal", hint: "⌘5", run: { tab = .logs }))
+        list.append(WTCommand(group: "Navigate", label: "Go to Models", icon: "cpu", hint: "⌘3", run: { tab = .models }))
+        list.append(WTCommand(group: "Navigate", label: "Go to Connect", icon: "qrcode", hint: "⌘4", run: { tab = .connect }))
+        list.append(WTCommand(group: "Navigate", label: "Go to Feed", icon: "waveform.path.ecg", hint: "⌘5", run: { tab = .feed }))
+        list.append(WTCommand(group: "Navigate", label: "Go to Logs", icon: "terminal", hint: "⌘6", run: { tab = .logs }))
 
         list.append(WTCommand(group: "Device", label: controller.showOCROverlay ? "Hide inspect overlay" : "Inspect screen", icon: "eye", hint: "⌘I", run: { toggleInspect() }))
         list.append(WTCommand(group: "Device", label: "Open a URL on \(controller.activeDevice?.name ?? "device")", icon: "globe", hint: "", run: { showURLSheet = true }))
@@ -3020,6 +3401,14 @@ struct WatchtowerRootView: View {
         list.append(WTCommand(group: "Bridge", label: "Copy MCP endpoint", icon: "link", hint: "", run: { controller.copy(controller.mcpURLString, label: "MCP endpoint") }))
         list.append(WTCommand(group: "Bridge", label: "Copy bearer token", icon: "key", hint: "", run: { controller.copy(controller.authToken, label: "Bearer token") }))
         list.append(WTCommand(group: "Bridge", label: "Open web console in Safari", icon: "safari", hint: "", run: { controller.openInBrowser() }))
+
+        for m in controller.modelVMs where m.state != "ready" && !m.busy {
+            list.append(WTCommand(group: "Linux VM", label: "Start \(m.name) in a Linux VM", icon: "play.circle", hint: "", run: { Task { await controller.startModelVM(m.id) } }))
+        }
+        if let ready = controller.modelVMs.first(where: { $0.ready }) {
+            list.append(WTCommand(group: "Linux VM", label: "Stop \(ready.name)", icon: "stop.circle", hint: "", run: { Task { await controller.stopModelVM(ready.id) } }))
+            list.append(WTCommand(group: "Linux VM", label: "Copy model endpoint", icon: "link", hint: "", run: { controller.copy(controller.modelVMBaseURL, label: "Model endpoint") }))
+        }
         return list
     }
 
@@ -3318,23 +3707,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let path = args[si + 1]
             let demo = args.contains("--demo")
             controller.start()
-            self.awaitSnapshotReady(path: path, demo: demo, autoStart: autoStart, started: Date())
+            let startModel = args.first(where: { $0.hasPrefix("--start-model=") }).map { String($0.dropFirst("--start-model=".count)) }
+            self.awaitSnapshotReady(path: path, demo: demo, autoStart: autoStart, started: Date(), startModel: startModel, modelRequested: false, modelDeadline: nil)
         } else if autoStart {
             controller.start()
         }
     }
 
-    private func awaitSnapshotReady(path: String, demo: Bool, autoStart: Bool, started: Date) {
+    private func awaitSnapshotReady(path: String, demo: Bool, autoStart: Bool, started: Date, startModel: String?, modelRequested: Bool, modelDeadline: Date?) {
         let elapsed = Date().timeIntervalSince(started)
         let ready = !controller.devices.isEmpty && elapsed > 4.0
         if !ready && elapsed < 14.0 {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                self.awaitSnapshotReady(path: path, demo: demo, autoStart: autoStart, started: started)
+                self.awaitSnapshotReady(path: path, demo: demo, autoStart: autoStart, started: started, startModel: startModel, modelRequested: modelRequested, modelDeadline: modelDeadline)
             }
             return
         }
+        // Debug snapshot can wait for a Linux VM model to come up so the Models page is captured live.
+        if let id = startModel {
+            let deadline = modelDeadline ?? Date().addingTimeInterval(50)
+            let modelReady = controller.modelVMs.contains(where: { $0.id == id && $0.ready })
+            if !modelRequested {
+                Task { await controller.startModelVM(id) }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+                    self.awaitSnapshotReady(path: path, demo: demo, autoStart: autoStart, started: started, startModel: id, modelRequested: true, modelDeadline: deadline)
+                }
+                return
+            }
+            if !modelReady && Date() < deadline {
+                Task { await controller.refreshModelVMs() }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                    self.awaitSnapshotReady(path: path, demo: demo, autoStart: autoStart, started: started, startModel: id, modelRequested: true, modelDeadline: deadline)
+                }
+                return
+            }
+        }
         if demo { controller.applySnapshotDemoState() }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + (startModel == nil ? 1.0 : 1.4)) {
             self.writeSnapshot(to: path)
             if !autoStart { self.controller.stop() }
             NSApp.terminate(nil)

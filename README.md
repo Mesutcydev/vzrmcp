@@ -10,19 +10,42 @@
 
 > **New to developer tools?** Start with the plain-English, zero-jargon walkthrough: **[How to Use vzrmcp (Step-by-Step Guide)](docs/HOW_TO_USE.md)**.
 
-## Downloads (`v0.4.0`)
+## Downloads (`v0.5.0`)
 
 | Download | Platform | What's Inside |
 | :--- | :--- | :--- |
 | **[`Vezir-sideload-universal-1.0-81.ipa`](https://github.com/Mesutcydev/vzrmcp/releases/download/v0.2.0/Vezir-sideload-universal-1.0-81.ipa)** | **iOS 27+ (Sideload)** | Clean universal IPA (no restricted entitlements, 1 App ID, no ExtensionKit issues) — works with AltStore, SideStore, Sideloadly, Feather & Free Apple IDs |
-| **[`vzrmcp-macOS-v0.4.0.zip`](https://github.com/Mesutcydev/vzrmcp/releases/download/v0.4.0/vzrmcp-macOS-v0.4.0.zip)** | macOS 15+ (Apple Silicon) | Ready-to-run `vzrmcp.app` (formerly PhoneLoom Bridge) — **Watchtower UI**: event feed, live phone stage, Guard approval queue, ⌘K command palette; new app icon; ON/OFF bridge, live CoreDevice + iPhone Mirroring + Simulator drivers, QR pairing & Menu Bar |
-| **[`SHA256SUMS.txt`](https://github.com/Mesutcydev/vzrmcp/releases/download/v0.4.0/SHA256SUMS.txt)** | All | SHA-256 verification checksums |
+| **[`vzrmcp-macOS-v0.5.0.zip`](https://github.com/Mesutcydev/vzrmcp/releases/download/v0.5.0/vzrmcp-macOS-v0.5.0.zip)** | macOS 15+ (Apple Silicon) | Ready-to-run `vzrmcp.app` — **Watchtower UI** with a **Models** page: local GGUF models in Linux micro-VMs via Apple containers (no Docker), OpenAI-compatible endpoint for Vezir, event feed, live phone stage, Guard approval queue, ⌘K command palette; new app icon; ON/OFF bridge, live CoreDevice + iPhone Mirroring + Simulator drivers, QR pairing & Menu Bar |
+| **[`SHA256SUMS.txt`](https://github.com/Mesutcydev/vzrmcp/releases/download/v0.5.0/SHA256SUMS.txt)** | All | SHA-256 verification checksums |
 
 
 ![vzrmcp macOS app — Watchtower UI](docs/screenshots/watchtower.jpg)
 
 *The macOS app now ships with the **Watchtower** UI: an event feed, live phone stage, a Guard queue that pauses sensitive agent steps for approval, and a ⌘K command palette.*
 ---
+
+## Linux VM models (Apple containers, no Docker)
+
+vzrmcp can run local GGUF models on your Mac **inside a real Linux VM per model** using Apple's native `container` runtime — no Docker Desktop, no Python, no GPU requirement — and exposes each one as an **OpenAI-compatible endpoint** your iPhone apps (including **Vezir**) can use over Wi-Fi.
+
+![vzrmcp Models page — Linux VM models in Apple containers](docs/screenshots/models.jpg)
+
+- **Apple's `container` CLI** boots a Linux micro-VM per model and runs llama.cpp's server image (`ghcr.io/ggml-org/llama.cpp:server`, arm64). The model file is bind-mounted read-only from `~/Library/Application Support/vzrmcp/Models`.
+- **Catalog:** `qwen2.5-1.5b` (1.1 GB, fastest), `qwen2.5-3b` (2.1 GB) and `qwen2.5-7b` (4.7 GB, best quality). First start downloads the GGUF with progress, then boots the VM in a few seconds.
+- **Endpoint:** `http://<your-Mac-IP>:7755/v1`, protected by the same **bearer token** as the bridge (`/api/v1/models` still requires the token from non-loopback clients). The model id is e.g. `qwen2.5-1.5b-instruct`.
+- **MCP tools** for Vezir and desktop agents: `model_vm_list`, `model_vm_start`, `model_vm_stop`, `model_vm_logs`.
+- **In Vezir:** Settings › API providers › **Add** › **Linux VM** — paste the endpoint and the bridge token (or leave the key empty for a keyless server), then pick the model as the API-mode target.
+
+Prerequisite (once): `brew install container` and `container system kernel set --recommended`.
+
+```bash
+curl -s http://127.0.0.1:7740/api/v1/models                       # catalog + states + endpoint
+curl -s -X POST http://127.0.0.1:7740/api/v1/models/start \
+     -H 'Content-Type: application/json' -d '{"id":"qwen2.5-1.5b"}'
+curl -s http://192.168.1.24:7755/v1/chat/completions \
+     -H "Authorization: Bearer <vzrmcp-token>" -H 'Content-Type: application/json' \
+     -d '{"model":"qwen2.5-1.5b-instruct","messages":[{"role":"user","content":"Hello"}]}'
+```
 
 ## Why vzrmcp Exists
 
@@ -37,6 +60,7 @@ Most iPhone automation tools hardcode a single brittle driver, send unredacted f
 | **Action Safety** | Prompt text (`"please don't buy anything"`) | **Out-of-Band 4-Tier Policy Firewall** + **Anti-TOCTOU** frame-sequence verification |
 | **Repeated Workflows** | Re-burns 10+ VLM calls every run | **Compiled Playbook IR** (0-token deterministic replay + single-step VLM drift recovery) |
 | **App Store Hygiene** | Mixes private APIs into app targets | **Hard SwiftPM target isolation** (`PhoneUseCore` App-Store-safe vs. `PhoneUseLoopback` sideload-only) |
+| **Local Models** | Tied to Docker / desktop runtimes | **Linux VM models in Apple containers** — llama.cpp in a micro-VM per model, OpenAI-compatible endpoint for Vezir |
 
 ---
 

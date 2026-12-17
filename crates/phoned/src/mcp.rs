@@ -4,12 +4,14 @@ use std::collections::BTreeMap;
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use phonecore::json::{self, JsonValue};
 use phonecore::policy::{PolicyConfig, PolicyFirewall, PolicyVerdict};
 use phonecore::schema::{ActionCommand, ActionTarget, HardwareButton, RiskTier, ScreenSnapshot, UiElement, VezirEnvelope};
 use phonecore::transport::{DeviceDescriptor, DeviceTransport, FrameSlot};
 
+use crate::models::ModelHost;
 use crate::transports::{
     ContinuityMirrorTransport, CoreDeviceTransport, SimCtlTransport, VirtualDemoTransport,
 };
@@ -52,6 +54,106 @@ pub struct DaemonController {
     firewall: Mutex<PolicyFirewall>,
     frame_slot: FrameSlot,
     recipes_path: PathBuf,
+    preview_cache: Mutex<Option<CachedPreview>>,
+    preview_capture_lock: Mutex<()>,
+    preview_overlay: Mutex<Option<PreviewOverlay>>,
+    models: Arc<ModelHost>,
+}
+
+/// Metadata for one preview frame response. `overlay` and `redactions` are
+/// already formatted as compact header values (`tap:500:420`, `box:...;...`).
+#[derive(Clone, Debug)]
+pub struct PreviewMeta {
+    pub etag: String,
+    pub device_id: String,
+    pub device_name: String,
+    pub frame_seq: u64,
+    pub overlay: Option<String>,
+    pub redactions: String,
+}
+
+pub enum PreviewOutcome {
+    Frame { bytes: Vec<u8>, meta: PreviewMeta },
+    NotModified(PreviewMeta),
+    DeviceMismatch(String),
+    Unavailable(String),
+}
+
+#[derive(Clone)]
+struct CachedPreview {
+    jpeg: Vec<u8>,
+    captured_at: Instant,
+    meta: PreviewMeta,
+}
+
+#[derive(Clone)]
+struct PreviewOverlay {
+    frame_seq: u64,
+    frame_etag: String,
+    value: String,
+}
+
+const PREVIEW_CACHE_TTL: Duration = Duration::from_millis(450);
+
+fn fnv1a(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in bytes {
+        hash ^= *byte as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
+fn preview_etag(jpeg: &[u8], device_id: &str, frame_seq: u64) -> String {
+    let mut seed = Vec::with_capacity(jpeg.len() + device_id.len() + 16);
+    seed.extend_from_slice(jpeg);
+    seed.extend_from_slice(device_id.as_bytes());
+    seed.extend_from_slice(&frame_seq.to_le_bytes());
+    format!("\"{:016x}\"", fnv1a(&seed))
+}
+
+fn decode_base64(input: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(input.len() * 3 / 4);
+    let mut buf: u32 = 0;
+    let mut bits: u32 = 0;
+    for byte in input.bytes() {
+        if byte.is_ascii_whitespace() || byte == b'=' {
+            continue;
+        }
+        let value = match byte {
+            b'A'..=b'Z' => byte - b'A',
+            b'a'..=b'z' => byte - b'a' + 26,
+            b'0'..=b'9' => byte - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        };
+        buf = (buf << 6) | value as u32;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xff) as u8);
+        }
+    }
+    Some(out)
+}
+
+fn normalized_overlay(action: &ActionCommand, snapshot: &ScreenSnapshot) -> Option<String> {
+    match action {
+        ActionCommand::Tap { target } | ActionCommand::LongPress { target, .. } => match target {
+            ActionTarget::Point { x, y } => Some(format!("tap:{x}:{y}")),
+            ActionTarget::Ref(reference) => snapshot
+                .find_by_ref(reference)
+                .map(|element| {
+                    let b = element.bounds;
+                    format!("box:{}:{}:{}:{}", b.x1, b.y1, b.x2, b.y2)
+                }),
+        },
+        ActionCommand::Swipe { from_x, from_y, to_x, to_y, .. } => {
+            Some(format!("swipe:{from_x}:{from_y}:{to_x}:{to_y}"))
+        }
+        _ => None,
+    }
 }
 
 fn default_recipes_path() -> PathBuf {
@@ -98,7 +200,16 @@ impl DaemonController {
             firewall: Mutex::new(PolicyFirewall::new(PolicyConfig::default())),
             frame_slot: FrameSlot::new(),
             recipes_path,
+            preview_cache: Mutex::new(None),
+            preview_capture_lock: Mutex::new(()),
+            preview_overlay: Mutex::new(None),
+            models: Arc::new(ModelHost::new()),
         }
+    }
+
+    fn clear_preview(&self) {
+        *self.preview_cache.lock().unwrap() = None;
+        *self.preview_overlay.lock().unwrap() = None;
     }
 
     fn current_transport(&self) -> &dyn DeviceTransport {
@@ -114,9 +225,31 @@ impl DaemonController {
         *self.active.lock().unwrap()
     }
 
+    /// Sets the bearer token used to protect the Linux VM model endpoint's `/v1` API.
+    pub fn set_model_api_key(&self, key: &str) {
+        self.models.set_api_key(key);
+    }
+
+    pub fn models_status(&self) -> JsonValue {
+        self.models.status_json()
+    }
+
+    pub fn start_model(&self, args: &JsonValue) -> JsonValue {
+        self.models.start(args)
+    }
+
+    pub fn stop_model(&self, args: &JsonValue) -> JsonValue {
+        self.models.stop(args)
+    }
+
+    pub fn model_logs(&self, args: &JsonValue) -> JsonValue {
+        self.models.logs(args)
+    }
+
     pub fn select_transport(&self, name: &str) -> JsonValue {
         if let Some(kind) = ActiveTransportKind::from_str(name) {
             *self.active.lock().unwrap() = kind;
+            self.clear_preview();
             JsonValue::object(vec![
                 ("ok", JsonValue::Bool(true)),
                 ("active_transport", JsonValue::String(kind.as_str().into())),
@@ -139,6 +272,7 @@ impl DaemonController {
     pub fn select_device(&self, query: &str) -> JsonValue {
         if let Some(found) = self.coredevice.select_device(query) {
             *self.active.lock().unwrap() = ActiveTransportKind::CoreDevice;
+            self.clear_preview();
             return JsonValue::object(vec![
                 ("ok", JsonValue::Bool(true)),
                 ("active_transport", JsonValue::String("coredevice".into())),
@@ -150,6 +284,7 @@ impl DaemonController {
             .find(|p| p.device_id.eq_ignore_ascii_case(query) || p.name.eq_ignore_ascii_case(query))
         {
             *self.active.lock().unwrap() = ActiveTransportKind::SimCtl;
+            self.clear_preview();
             return JsonValue::object(vec![
                 ("ok", JsonValue::Bool(true)),
                 ("active_transport", JsonValue::String("simctl".into())),
@@ -199,9 +334,131 @@ impl DaemonController {
         self.current_transport().descriptor()
     }
 
+    fn preview_meta_for(&self, descriptor: &DeviceDescriptor, snapshot: Option<&ScreenSnapshot>, etag: &str) -> PreviewMeta {
+        let frame_seq = snapshot.map(|s| s.frame_seq).unwrap_or(0);
+        let overlay = self.preview_overlay.lock().unwrap().as_ref().and_then(|overlay| {
+            match snapshot {
+                Some(s) if s.frame_seq == overlay.frame_seq && overlay.frame_etag == etag => {
+                    Some(overlay.value.clone())
+                }
+                _ => None,
+            }
+        });
+        let mut redactions: Vec<String> = Vec::new();
+        if let Some(s) = snapshot {
+            for region in &s.redactions {
+                let b = region.bounds;
+                redactions.push(format!("{}:{}:{}:{}:{}", region.kind, b.x1, b.y1, b.x2, b.y2));
+            }
+            for element in &s.elements {
+                if element.is_secure {
+                    let b = element.bounds;
+                    redactions.push(format!("secure:{}:{}:{}:{}", b.x1, b.y1, b.x2, b.y2));
+                }
+            }
+        }
+        PreviewMeta {
+            etag: etag.to_string(),
+            device_id: descriptor.device_id.clone(),
+            device_name: descriptor.name.clone(),
+            frame_seq,
+            overlay,
+            redactions: redactions.join(";"),
+        }
+    }
+
+    fn cached_preview_for(&self, descriptor: &DeviceDescriptor) -> Option<CachedPreview> {
+        let cache = self.preview_cache.lock().unwrap();
+        let cached = cache.as_ref()?;
+        if cached.meta.device_id != descriptor.device_id {
+            return None;
+        }
+        Some(cached.clone())
+    }
+
+    fn store_observed_frame(&self, snapshot: &ScreenSnapshot) {
+        let Some(encoded) = snapshot.screenshot_b64.as_deref() else { return };
+        let Some(jpeg) = decode_base64(encoded) else { return };
+        if jpeg.is_empty() {
+            return;
+        }
+        let descriptor = self.descriptor();
+        let etag = preview_etag(&jpeg, &descriptor.device_id, snapshot.frame_seq);
+        let meta = self.preview_meta_for(&descriptor, Some(snapshot), &etag);
+        *self.preview_cache.lock().unwrap() = Some(CachedPreview {
+            jpeg,
+            captured_at: Instant::now(),
+            meta,
+        });
+    }
+
+    /// Serves the live PhoneLoom/vzrmcp preview with a short shared cache:
+    /// observations publish their JPEG into the cache for free; otherwise at
+    /// most one capture runs per TTL and concurrent pollers reuse it. Supports
+    /// ETag / If-None-Match (304) and an optional device_id guard.
+    pub fn preview_frame(&self, if_none_match: Option<&str>, requested_device: Option<&str>) -> PreviewOutcome {
+        let descriptor = self.descriptor();
+        if let Some(requested) = requested_device.map(str::trim).filter(|s| !s.is_empty()) {
+            let matches = requested.eq_ignore_ascii_case(&descriptor.device_id)
+                || requested.eq_ignore_ascii_case(&descriptor.name);
+            if !matches {
+                return PreviewOutcome::DeviceMismatch(descriptor.name);
+            }
+        }
+        let outcome = |cached: CachedPreview| -> PreviewOutcome {
+            let requested = if_none_match.map(|v| v.trim().trim_matches('"'));
+            let current = cached.meta.etag.trim_matches('"');
+            if requested.is_some_and(|r| r == current) {
+                PreviewOutcome::NotModified(cached.meta)
+            } else {
+                PreviewOutcome::Frame { bytes: cached.jpeg, meta: cached.meta }
+            }
+        };
+        if let Some(cached) = self.cached_preview_for(&descriptor) {
+            if cached.captured_at.elapsed() < PREVIEW_CACHE_TTL {
+                return outcome(cached);
+            }
+        }
+        let capture_guard = match self.preview_capture_lock.try_lock() {
+            Ok(guard) => guard,
+            Err(_) => {
+                // Another request is capturing right now: reuse the last frame.
+                if let Some(cached) = self.cached_preview_for(&descriptor) {
+                    return outcome(cached);
+                }
+                return PreviewOutcome::Unavailable("preview capture in progress".into());
+            }
+        };
+        if let Some(cached) = self.cached_preview_for(&descriptor) {
+            if cached.captured_at.elapsed() < PREVIEW_CACHE_TTL {
+                return outcome(cached);
+            }
+        }
+        let jpeg = match self.capture_frame_jpeg() {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                drop(capture_guard);
+                if let Some(cached) = self.cached_preview_for(&descriptor) {
+                    return outcome(cached);
+                }
+                return PreviewOutcome::Unavailable(error);
+            }
+        };
+        let snapshot = self.frame_slot.latest().map(|(_, s)| s);
+        let frame_seq = snapshot.as_ref().map(|s| s.frame_seq).unwrap_or(0);
+        let etag = preview_etag(&jpeg, &descriptor.device_id, frame_seq);
+        let meta = self.preview_meta_for(&descriptor, snapshot.as_ref(), &etag);
+        let cached = CachedPreview { jpeg, captured_at: Instant::now(), meta };
+        *self.preview_cache.lock().unwrap() = Some(cached.clone());
+        drop(capture_guard);
+        outcome(cached)
+    }
+
     pub fn observe(&self) -> Result<ScreenSnapshot, String> {
         let snap = self.current_transport().observe().map_err(|e| e.to_string())?;
         self.frame_slot.publish(snap.clone());
+        *self.preview_overlay.lock().unwrap() = None;
+        self.store_observed_frame(&snap);
         Ok(snap)
     }
 
@@ -232,11 +489,31 @@ impl DaemonController {
 
         match &verdict {
             PolicyVerdict::Allow { .. } => match self.current_transport().execute(&cmd, latest.as_ref()) {
-                Ok(outcome) => JsonValue::object(vec![
-                    ("executed", JsonValue::Bool(true)),
-                    ("verdict", verdict.to_json()),
-                    ("outcome", outcome.to_json()),
-                ]),
+                Ok(outcome) => {
+                    let overlay = {
+                        let etag = self
+                            .preview_cache
+                            .lock()
+                            .unwrap()
+                            .as_ref()
+                            .map(|c| c.meta.etag.clone());
+                        match (latest.as_ref(), etag) {
+                            (Some(snapshot), Some(frame_etag)) => normalized_overlay(&cmd, snapshot)
+                                .map(|value| PreviewOverlay {
+                                    frame_seq: snapshot.frame_seq,
+                                    frame_etag,
+                                    value,
+                                }),
+                            _ => None,
+                        }
+                    };
+                    *self.preview_overlay.lock().unwrap() = overlay;
+                    JsonValue::object(vec![
+                        ("executed", JsonValue::Bool(true)),
+                        ("verdict", verdict.to_json()),
+                        ("outcome", outcome.to_json()),
+                    ])
+                }
                 Err(err) => JsonValue::object(vec![
                     ("executed", JsonValue::Bool(false)),
                     ("verdict", verdict.to_json()),
@@ -378,6 +655,10 @@ impl DaemonController {
             }
             "phone_policy_status" => self.list_pending_approvals(),
             "phone_task" => self.run_task(args),
+            "model_vm_list" => self.models_status(),
+            "model_vm_start" => self.start_model(args),
+            "model_vm_stop" => self.stop_model(args),
+            "model_vm_logs" => self.model_logs(args),
             _ => JsonValue::object(vec![(
                 "error",
                 JsonValue::String(format!("Unknown tool: {name}")),
@@ -1471,6 +1752,41 @@ pub fn mcp_tool_definitions() -> JsonValue {
                 vec![],
                 vec![],
             ),
+            tool(
+                "model_vm_list",
+                "List local GGUF models that can run in their own Linux VM on this Mac using Apple containers (not Docker) with llama.cpp server. Shows each model's state (not_downloaded, downloading, pulling_image, starting, ready, stopped, error), memory/context needs, the OpenAI-compatible base URL (use the vzrmcp bearer token as the OpenAI API key) and whether the Apple container runtime is available. Read-only.",
+                true,
+                false,
+                vec![],
+                vec![],
+            ),
+            tool(
+                "model_vm_start",
+                "Start a catalog model inside its own Linux VM via Apple's `container` runtime and expose an OpenAI-compatible /v1 endpoint. The first start downloads the GGUF model and the llama.cpp server image in the background; poll model_vm_list until state is ready.",
+                false,
+                false,
+                vec![("id", prop("string", "Catalog model id from model_vm_list, e.g. qwen2.5-1.5b"))],
+                vec!["id"],
+            ),
+            tool(
+                "model_vm_stop",
+                "Stop a Linux VM model started by model_vm_start (or cancel its download). The downloaded model file stays on this Mac.",
+                false,
+                false,
+                vec![("id", prop("string", "Catalog model id from model_vm_list"))],
+                vec!["id"],
+            ),
+            tool(
+                "model_vm_logs",
+                "Show recent log lines from a Linux VM model (container output, image pull or download log).",
+                true,
+                false,
+                vec![
+                    ("id", prop("string", "Catalog model id from model_vm_list")),
+                    ("lines", prop("integer", "How many trailing log lines to return (default 40)")),
+                ],
+                vec!["id"],
+            ),
         ]),
     )])
 }
@@ -1486,7 +1802,7 @@ pub fn handle_mcp_jsonrpc(controller: &DaemonController, msg: &JsonValue) -> Opt
                 "serverInfo",
                 JsonValue::object(vec![
                     ("name", JsonValue::String("vzrmcp-phoned (phoneloom)".into())),
-                    ("version", JsonValue::String("0.4.0".into())),
+                    ("version", JsonValue::String("0.5.0".into())),
                 ]),
             ),
             (
@@ -1547,4 +1863,81 @@ pub fn run_mcp_stdio(controller: Arc<DaemonController>) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod preview_tests {
+    use super::*;
+    use phonecore::schema::{ElementSource, NormalizedRect, ScreenSnapshot, UiElement};
+
+    fn test_snapshot() -> ScreenSnapshot {
+        ScreenSnapshot {
+            version: "1.0".into(),
+            device_id: "phone-1".into(),
+            transport: "coredevice".into(),
+            frame_seq: 7,
+            screen_hash: "tile4x8:0000000000000000".into(),
+            changed_tiles: vec![],
+            active_app: None,
+            elements: vec![UiElement {
+                ref_id: "e1".into(),
+                role: "button".into(),
+                label: "Pay".into(),
+                value: None,
+                bounds: NormalizedRect::new(10, 20, 300, 400),
+                source: ElementSource::Ocr,
+                is_secure: false,
+                enabled: true,
+            }],
+            redactions: vec![],
+            screenshot_b64: None,
+        }
+    }
+
+    #[test]
+    fn base64_decodes_screenshot_payloads() {
+        assert_eq!(decode_base64("SGVsbG8="), Some(b"Hello".to_vec()));
+        assert_eq!(decode_base64("SGVs bG8=\n"), Some(b"Hello".to_vec()));
+        assert_eq!(decode_base64("not base64!"), None);
+    }
+
+    #[test]
+    fn etag_tracks_bytes_device_and_frame() {
+        let a = preview_etag(b"one", "phone-1", 1);
+        assert_eq!(a, preview_etag(b"one", "phone-1", 1));
+        assert_ne!(a, preview_etag(b"two", "phone-1", 1));
+        assert_ne!(a, preview_etag(b"one", "phone-2", 1));
+        assert_ne!(a, preview_etag(b"one", "phone-1", 2));
+    }
+
+    #[test]
+    fn overlays_cover_tap_box_swipe_and_ignore_other_actions() {
+        let snapshot = test_snapshot();
+        assert_eq!(
+            normalized_overlay(
+                &ActionCommand::Tap { target: ActionTarget::Point { x: 500, y: 420 } },
+                &snapshot
+            ),
+            Some("tap:500:420".into())
+        );
+        assert_eq!(
+            normalized_overlay(
+                &ActionCommand::Tap { target: ActionTarget::Ref("e1".into()) },
+                &snapshot
+            ),
+            Some("box:10:20:300:400".into())
+        );
+        assert_eq!(
+            normalized_overlay(
+                &ActionCommand::Swipe { from_x: 500, from_y: 700, to_x: 500, to_y: 300, duration_ms: 240 },
+                &snapshot
+            ),
+            Some("swipe:500:700:500:300".into())
+        );
+        assert_eq!(normalized_overlay(&ActionCommand::Observe, &snapshot), None);
+        assert_eq!(
+            normalized_overlay(&ActionCommand::Tap { target: ActionTarget::Ref("missing".into()) }, &snapshot),
+            None
+        );
+    }
 }

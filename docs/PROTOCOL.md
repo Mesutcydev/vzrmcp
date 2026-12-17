@@ -26,6 +26,20 @@ vzrmcp exposes three consistent control interfaces backed by the exact same `pho
 | `GET` | `/api/v1/approvals` | Lists pending Policy Firewall approval tickets |
 | `POST` | `/api/v1/approvals/decide` | Approves or rejects a pending ticket (`{"ticket_id":"...","approve":true}`) |
 | `GET` / `POST` | `/api/v1/vezir/envelope` | Native Vezir Bridge envelope (`heartbeat`, `tools_list`, `tool_call` → `tool_result`) |
+| `GET` | `/api/v1/frame.jpg` | Latest live phone frame (see Preview stream below) |
+| `GET` | `/api/v1/models` | Linux VM model catalog: per-model state (`not_downloaded`, `downloading`, `pulling_image`, `starting`, `ready`, `stopped`, `error`), download progress, runtime availability and the OpenAI-compatible base URL |
+| `POST` | `/api/v1/models/start` | Start a catalog model in its own Apple-container Linux VM (`{"id":"qwen2.5-1.5b"}`); first start downloads the GGUF and the llama.cpp image in the background |
+| `POST` | `/api/v1/models/stop` | Stop a model's Linux VM (`{"id":"qwen2.5-1.5b"}`) or cancel its download |
+| `GET` | `/api/v1/models/logs?id=<id>&lines=<n>` | Trailing logs from the model VM container (or the download/image-pull log) |
+
+### Live preview stream (`GET /api/v1/frame.jpg`)
+
+- **Cache, not capture per poll:** `observe` publishes its own JPEG into a shared preview cache; other requests are served from it. At most one capture runs per 450 ms window, and concurrent pollers reuse the same result.
+- **ETag / 304:** every frame carries `ETag`. Send `If-None-Match` to receive `304 Not Modified` (no body) while the screen is unchanged.
+- **Headers:** `X-Vzrmcp-Device` and `X-Vzrmcp-Device-Id` name the active device, `X-Vzrmcp-Frame` is the frame sequence, `X-Vzrmcp-Overlay` describes the action drawn on the frame (`tap:x:y`, `box:x1:y1:x2:y2`, `swipe:x1:y1:x2:y2` on the 0..1000 grid), and `X-Vzrmcp-Redactions` lists masked regions (`kind:x1:y1:x2:y2;...`, including `secure` boxes).
+- **Device guard:** optional `?device_id=<id-or-name>` returns `409 Conflict` if that device is not active, so a card never shows another phone.
+- **Privacy:** non-loopback callers receive `423 Locked` while a secure field or redacted region is on screen; no frame pixels are served or retained for that screen.
+- **No pairing change:** the endpoint uses the same `--token` / `VZRMCP_AUTH` Bearer auth as the rest of `/api/v1/*` (required for non-loopback when configured).
 
 ---
 
@@ -75,6 +89,10 @@ All coordinates use a resolution-independent **`0..1000` normalized grid** (`[x1
 | `phone_recipe_delete` | `false` | `true` | Delete a saved recipe by name |
 | `phone_approve` | `false` | `true` | Approve or reject a pending Policy Firewall ticket |
 | `phone_policy_status` | `true` | `false` | List pending human-approval tickets |
+| `model_vm_list` | `true` | `false` | List LLM models runnable in Apple-container Linux VMs (states, resources, OpenAI-compatible base URL) |
+| `model_vm_start` | `false` | `false` | Start a catalog model in its own Linux VM and expose `/v1` (downloads the GGUF + llama.cpp image on first use) |
+| `model_vm_stop` | `false` | `false` | Stop a model VM (or cancel its download); the downloaded model stays on disk |
+| `model_vm_logs` | `true` | `false` | Show recent logs from a model VM / its download or image pull |
 
 ### Multi-step `phone_task`
 
@@ -88,6 +106,10 @@ Agents that switch apps lose foreground on the same phone (for example Vezir dri
 | `wait_for_text` | `text`, `timeout_ms` (default 6000, max 15000) | Polls fresh observations until a visible label contains `text`; fails the plan if it never appears |
 | `assert_text` | `text`, `timeout_ms` (default 1200, max 15000) | Like `wait_for_text`, but a quick screen assertion: fails the step when the expected label is absent |
 | `scroll_to_text` | `text`, `direction` (default `down`), `max_scrolls` (default 3, max 8) | Swipes until an element containing `text` appears, reports how many scrolls it took |
+
+### Linux VM models (Apple containers)
+
+`phoned serve` can host local GGUF models in **Apple `container` micro-VMs** (no Docker): one VM per model running `ghcr.io/ggml-org/llama.cpp:server` on `linux/arm64`, with the model bind-mounted read-only from `~/Library/Application Support/vzrmcp/Models` (override `VZRMCP_MODELS_DIR`). Each VM publishes port `7755` (override `VZRMCP_MODEL_PORT`) and serves the OpenAI-compatible API at `http://<mac-lan-ip>:7755/v1`, protected by the bridge bearer token (`--api-key`). The catalog lives in `crates/phoned/src/models.rs` (`qwen2.5-1.5b`, `qwen2.5-3b`, `qwen2.5-7b`); `model_vm_start`/`-stop`/`-logs`/`-list` are the MCP tools and `/api/v1/models*` the REST equivalents. This module is separate from `phone_*` tools: it does not touch the Policy Firewall. Setup once: `brew install container` and `container system kernel set --recommended`.
 
 ### Recipes
 

@@ -10,7 +10,7 @@ use std::thread;
 
 use phonecore::json::{self, JsonValue};
 
-use crate::mcp::{handle_mcp_jsonrpc, parse_action_command, ActiveTransportKind, DaemonController};
+use crate::mcp::{handle_mcp_jsonrpc, parse_action_command, ActiveTransportKind, DaemonController, PreviewMeta, PreviewOutcome};
 
 const WEB_CONSOLE_HTML: &str = include_str!("../../../apps/web-console/index.html");
 
@@ -68,10 +68,13 @@ fn handle_connection(
         return Ok(());
     }
     let method = parts[0];
-    let path = parts[1].split('?').next().unwrap_or(parts[1]);
+    let raw_target = parts[1];
+    let path = raw_target.split('?').next().unwrap_or(raw_target);
+    let query = raw_target.split_once('?').map(|(_, q)| q).unwrap_or("");
 
     let mut content_length = 0usize;
     let mut auth_header: Option<String> = None;
+    let mut if_none_match: Option<String> = None;
     loop {
         let mut line = String::new();
         reader.read_line(&mut line)?;
@@ -84,6 +87,8 @@ fn handle_connection(
                 content_length = v.trim().parse::<usize>().unwrap_or(0).min(2 * 1024 * 1024);
             } else if key.eq_ignore_ascii_case("authorization") {
                 auth_header = Some(v.trim().to_string());
+            } else if key.eq_ignore_ascii_case("if-none-match") {
+                if_none_match = Some(v.trim().to_string());
             }
         }
     }
@@ -187,21 +192,27 @@ fn handle_connection(
             &JsonValue::object(vec![("error", JsonValue::String("secure screen: picture withheld".into()))]),
             None,
         ),
-        ("GET", "/api/v1/frame.jpg") => match ctrl.capture_frame_jpeg() {
-            Ok(bytes) => write_response(
-                &mut stream,
-                "200 OK",
-                "image/jpeg",
-                &bytes,
-                None,
-            ),
-            Err(e) => write_json(
-                &mut stream,
-                "503 Service Unavailable",
-                &JsonValue::object(vec![("error", JsonValue::String(e))]),
-                None,
-            ),
-        },
+        ("GET", "/api/v1/frame.jpg") => {
+            let requested_device = query_param(query, "device_id");
+            match ctrl.preview_frame(if_none_match.as_deref(), requested_device.as_deref()) {
+                PreviewOutcome::Frame { bytes, meta } => write_preview_frame(&mut stream, &bytes, &meta),
+                PreviewOutcome::NotModified(meta) => write_preview_not_modified(&mut stream, &meta),
+                PreviewOutcome::DeviceMismatch(active) => write_json(
+                    &mut stream,
+                    "409 Conflict",
+                    &JsonValue::object(vec![
+                        ("error", JsonValue::String(format!("device_id is not the active device ({active})"))),
+                    ]),
+                    None,
+                ),
+                PreviewOutcome::Unavailable(e) => write_json(
+                    &mut stream,
+                    "503 Service Unavailable",
+                    &JsonValue::object(vec![("error", JsonValue::String(e))]),
+                    None,
+                ),
+            }
+        }
         ("GET", "/api/v1/stream.mjpeg") => serve_mjpeg_stream(&mut stream, &ctrl, loopback),
         ("POST", "/api/v1/observe") => match ctrl.observe() {
             Ok(mut snap) => {
@@ -264,6 +275,34 @@ fn handle_connection(
                 None,
             ),
         },
+        ("GET", "/api/v1/models") => write_json(&mut stream, "200 OK", &ctrl.models_status(), None),
+        ("POST", "/api/v1/models/start") => match json::parse(&body_str) {
+            Ok(args) => write_json(&mut stream, "200 OK", &ctrl.start_model(&args), None),
+            Err(e) => write_json(
+                &mut stream,
+                "400 Bad Request",
+                &JsonValue::object(vec![("error", JsonValue::String(e.to_string()))]),
+                None,
+            ),
+        },
+        ("POST", "/api/v1/models/stop") => match json::parse(&body_str) {
+            Ok(args) => write_json(&mut stream, "200 OK", &ctrl.stop_model(&args), None),
+            Err(e) => write_json(
+                &mut stream,
+                "400 Bad Request",
+                &JsonValue::object(vec![("error", JsonValue::String(e.to_string()))]),
+                None,
+            ),
+        },
+        ("GET", "/api/v1/models/logs") => {
+            let id = query_param(query, "id").unwrap_or_default();
+            let lines = query_param(query, "lines").and_then(|v| v.parse::<u64>().ok()).unwrap_or(40);
+            let args = JsonValue::object(vec![
+                ("id", JsonValue::String(id)),
+                ("lines", JsonValue::Number(lines as f64)),
+            ]);
+            write_json(&mut stream, "200 OK", &ctrl.model_logs(&args), None)
+        }
         ("GET", "/api/v1/vezir/envelope") => write_json(
             &mut stream,
             "200 OK",
@@ -373,6 +412,102 @@ Connection: close\r\n\r\n";
         }
     }
     Ok(())
+}
+
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'%' if index + 2 < bytes.len() => {
+                if let (Some(hi), Some(lo)) = (hex_val(bytes[index + 1]), hex_val(bytes[index + 2])) {
+                    out.push((hi << 4) | lo);
+                    index += 3;
+                    continue;
+                }
+                out.push(bytes[index]);
+                index += 1;
+            }
+            b'+' => {
+                out.push(b' ');
+                index += 1;
+            }
+            byte => {
+                out.push(byte);
+                index += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
+fn hex_val(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn query_param(query: &str, key: &str) -> Option<String> {
+    for pair in query.split('&') {
+        let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+        if name == key {
+            return Some(percent_decode(value));
+        }
+    }
+    None
+}
+
+fn header_safe(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        match byte {
+            b'\r' | b'\n' => {}
+            0x20..=0x7e if byte != b'%' => out.push(byte as char),
+            _ => out.push_str(&format!("%{:02X}", byte)),
+        }
+    }
+    out
+}
+
+fn preview_header_block(meta: &PreviewMeta) -> String {
+    let mut headers = format!(
+        "ETag: {}\r\nX-Vzrmcp-Device: {}\r\nX-Vzrmcp-Device-Id: {}\r\nX-Vzrmcp-Frame: {}\r\n",
+        meta.etag,
+        header_safe(&meta.device_name),
+        header_safe(&meta.device_id),
+        meta.frame_seq
+    );
+    if let Some(overlay) = &meta.overlay {
+        headers.push_str(&format!("X-Vzrmcp-Overlay: {}\r\n", header_safe(overlay)));
+    }
+    if !meta.redactions.is_empty() {
+        headers.push_str(&format!("X-Vzrmcp-Redactions: {}\r\n", header_safe(&meta.redactions)));
+    }
+    headers
+}
+
+fn write_preview_frame(stream: &mut TcpStream, body: &[u8], meta: &PreviewMeta) -> std::io::Result<()> {
+    let header = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nCache-Control: no-store\r\n{}Content-Length: {}\r\nConnection: close\r\n\r\n",
+        preview_header_block(meta),
+        body.len()
+    );
+    stream.write_all(header.as_bytes())?;
+    stream.write_all(body)?;
+    stream.flush()
+}
+
+fn write_preview_not_modified(stream: &mut TcpStream, meta: &PreviewMeta) -> std::io::Result<()> {
+    let header = format!(
+        "HTTP/1.1 304 Not Modified\r\nCache-Control: no-store\r\n{}Connection: close\r\n\r\n",
+        preview_header_block(meta)
+    );
+    stream.write_all(header.as_bytes())?;
+    stream.flush()
 }
 
 fn write_json(

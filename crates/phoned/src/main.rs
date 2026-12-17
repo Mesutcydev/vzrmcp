@@ -8,6 +8,7 @@
 
 mod http;
 mod mcp;
+mod models;
 mod transports;
 
 use std::env;
@@ -57,6 +58,9 @@ fn main() {
                     _ => i += 1,
                 }
             }
+            if let Some(ref t) = token {
+                controller.set_model_api_key(t);
+            }
             eprintln!("Active transport: {}", controller.active_kind().as_str());
             if let Err(e) = http::serve_http(&host, port, token, controller) {
                 eprintln!("Server error: {e}");
@@ -64,6 +68,9 @@ fn main() {
             }
         }
         "mcp" => {
+            if let Ok(t) = env::var("VZRMCP_AUTH") {
+                controller.set_model_api_key(&t);
+            }
             if let Err(e) = mcp::run_mcp_stdio(controller) {
                 eprintln!("MCP server error: {e}");
                 std::process::exit(1);
