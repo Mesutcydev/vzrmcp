@@ -27,7 +27,7 @@ pub const BRIDGE_PORT: u16 = 9223;
 pub const DEFAULT_DNS: &str = "1.1.1.1";
 pub const WORKSPACE_MOUNT: &str = "/workspace";
 pub const DEFAULT_CPUS: u32 = 2;
-pub const DEFAULT_MEMORY_MB: u64 = 1024;
+pub const DEFAULT_MEMORY_MB: u64 = 2048;
 pub const DEFAULT_TIMEOUT_S: u64 = 30;
 pub const MAX_TIMEOUT_S: u64 = 120;
 pub const MAX_OUTPUT_BYTES: usize = 24_000;
@@ -305,7 +305,9 @@ impl LinuxVmHost {
         let health = if running { self.bridge_health() } else { None };
         let browser_ready = health.is_some();
         let activity = self.activity.lock().unwrap().clone();
-        let image_present = self.image_present();
+        // A running container already proves the image is present; skip the
+        // extra `container image list` process on every status poll.
+        let image_present = running || self.image_present();
 
         let (state, detail) = match &activity {
             Activity::BuildingImage { .. } if !running => (
@@ -1476,6 +1478,7 @@ mod tests {
         let machine = status.get("machine").unwrap();
         assert_eq!(machine.get("state").and_then(|v| v.as_str()), Some("not_created"));
         assert_eq!(machine.get("cpus").and_then(|v| v.as_u64()), Some(DEFAULT_CPUS as u64));
+        assert_eq!(machine.get("memory_mb").and_then(|v| v.as_u64()), Some(DEFAULT_MEMORY_MB));
         assert_eq!(machine.get("workspace_path").and_then(|v| v.as_str()), Some(WORKSPACE_MOUNT));
         assert_eq!(machine.get("screen_rev").and_then(|v| v.as_u64()), Some(0));
         assert!(host.exec(&json::parse(r#"{"command":"uname -a"}"#).unwrap())

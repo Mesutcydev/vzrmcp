@@ -21,7 +21,7 @@
 
 ![vzrmcp macOS app — Watchtower UI](docs/screenshots/watchtower.jpg)
 
-*The macOS app ships with the **Watchtower** UI: an event feed, live phone stage, a Guard queue that pauses sensitive agent steps for approval, a Linux VM sandbox page, and a ⌘K command palette.*
+*The macOS app opens in a simple VM-first home (Linux VM screen + Start/Stop + RAM menu, VM on/off list, optional phone mirroring). Phone mirroring is off by default and toggles on demand; **Mini** hides the window and Dock icon so only the menu-bar panel (bridge switch, mirror switch, VMs) stays. **Advanced** opens the full **Watchtower** console: an event feed, live phone stage, Guard approval queue, Connect/Feed/Logs pages, and a ⌘K command palette.*
 ---
 
 ## Linux VM sandbox with a browser (Apple containers, no Docker)
@@ -30,7 +30,7 @@ vzrmcp can run a **Linux VM machine on your Mac** with Apple's native `container
 
 ![vzrmcp VM page — Linux VM with headless Chromium and its recent commands](docs/screenshots/linuxvm.jpg)
 
-- **The machine:** one persistent Linux VM (`vzrmcp-linux-vm`, Debian, `linux/arm64`) in an Apple container micro-VM — 2 CPUs, 1 GB RAM, a Python 3.12 shell and headless Chromium driven by Playwright. The first start builds its image (`vzrmcp-linux-vm:latest`, a few minutes); later starts take seconds. Requires `brew install container` and `container system kernel set --recommended` once.
+- **The machine:** one persistent Linux VM (`vzrmcp-linux-vm`, Debian, `linux/arm64`) in an Apple container micro-VM — 2 CPUs, 2 GB RAM (default; pick 1–8 GB from the RAM menu in the app), a Python 3.12 shell and headless Chromium driven by Playwright. The first start builds its image (`vzrmcp-linux-vm:latest`, a few minutes); later starts take seconds. Requires `brew install container` and `container system kernel set --recommended` once.
 - **Workspace:** `/workspace` is shared with the Mac at `~/Library/Application Support/vzrmcp/VirtualMachine/workspace`; files and the last 8 commands persist across stops and bridge restarts.
 - **Browser bridge:** a small HTTP server inside the VM (port 9223, published **loopback-only** on the Mac) exposes Chromium to the daemon; screenshots are served to the iPhone through `/api/v1/vm/screen` with the bridge bearer token, never directly.
 - **MCP tools** for Vezir and desktop agents (13): `vm_status`, `vm_start`, `vm_stop`, `vm_exec`, `vm_read_file`, `vm_write_file`, `vm_list_files`, `browser_open`, `browser_read`, `browser_click`, `browser_type`, `browser_scroll`, `browser_eval` (24 tools including the 11 `phone_*` tools).

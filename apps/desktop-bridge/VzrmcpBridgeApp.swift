@@ -295,12 +295,13 @@ struct LinuxVM: Equatable {
     var os: String = "Linux arm64 · Debian (Python 3.12)"
     var runtime: String = "Apple container"
     var cpus: Int = 2
-    var memoryMB: Int = 1024
+    var memoryMB: Int = 2048
     var browser: String = "Chromium headless · Playwright"
     var browserReady: Bool = false
     var browserURL: String = ""
     var browserTitle: String = ""
     var screenAvailable: Bool = false
+    var screenRev: Int = 0
     var workspaceHost: String = ""
     var workspacePath: String = "/workspace"
     var container: String = "vzrmcp-linux-vm"
@@ -440,6 +441,9 @@ final class BridgeServerController: ObservableObject {
     @Published var activeTransport: String = ""
     @Published var liveFrame: NSImage? = nil
     @Published var isStreaming: Bool = false
+    /// Phone screen mirroring (MJPEG stream) is optional and off by default.
+    /// Persisted under vzrmcp.bridge.mirror; the bridge and VMs never need it.
+    @Published var mirrorEnabled: Bool = false
     @Published var isObserving: Bool = false
     @Published var showOCROverlay: Bool = false
     @Published var observedNodes: [ObservedNode] = []
@@ -458,21 +462,49 @@ final class BridgeServerController: ObservableObject {
     @Published var linuxVMImagePresent: Bool = false
     @Published var linuxVMImage: NSImage? = nil
 
+    // Linux VM interactive control: short-lived browser-input token from
+    // /api/v1/vm/control; clicks, drags and typed text on the VM screen go
+    // through /api/v1/vm/input while the token is alive.
+    @Published var linuxVMControlUntil: Date? = nil
+    private var linuxVMControlToken: String? = nil
+
     // Local Apple container VMs shown in the VMs menu + menu-bar menu
     @Published var containerVMs: [LinuxVMEntry] = []
     @Published var vmToggleInFlight: String? = nil
+    /// Managed Linux VM RAM in MB (passed to phoned as VZRMCP_VM_MEMORY_MB).
+    @Published var vmMemoryMB: Int = 2048
     private var containerVMRefreshInFlight = false
     private var vmRefreshTimer: Timer?
+
+    private let apiSession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        cfg.urlCache = nil
+        cfg.timeoutIntervalForRequest = 15
+        cfg.timeoutIntervalForResource = 30
+        cfg.httpCookieAcceptPolicy = .never
+        cfg.httpShouldSetCookies = false
+        return URLSession(configuration: cfg)
+    }()
+    /// Last ETag + screen_rev rendered, so idle VM polling downloads nothing.
+    private var linuxVMScreenETag: String? = nil
+    private var linuxVMScreenRevSeen: Int = -1
 
     var onStateChange: ((Bool) -> Void)?
     var onVMsChange: (() -> Void)?
 
     private var process: Process?
+    private var processGeneration = 0
+    private var outputPipe: Pipe?
     private var pollTimer: Timer?
     private var streamClient: MJPEGStreamClient?
 
     init() {
         Self.migrateLegacyDefaults()
+        mirrorEnabled = UserDefaults.standard.bool(forKey: "vzrmcp.bridge.mirror")
+        if let savedMem = UserDefaults.standard.object(forKey: "vzrmcp.vm.memoryMB") as? Int, savedMem > 0 {
+            vmMemoryMB = savedMem
+        }
         lanIP = Self.detectLocalIP()
         let saved = UserDefaults.standard.string(forKey: "vzrmcp.bridge.token") ?? ""
         if saved.isEmpty {
@@ -562,26 +594,41 @@ final class BridgeServerController: ObservableObject {
         let proc = Process()
         proc.executableURL = binary
         proc.arguments = ["serve", "--host", host, "--port", "\(port)", "--token", authToken]
+        var env = ProcessInfo.processInfo.environment
+        env["VZRMCP_VM_MEMORY_MB"] = String(vmMemoryMB)
+        proc.environment = env
 
         let pipe = Pipe()
         proc.standardOutput = pipe
         proc.standardError = pipe
+        self.outputPipe = pipe
         pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
             let data = handle.availableData
-            guard !data.isEmpty, let line = String(data: data, encoding: .utf8) else { return }
+            if data.isEmpty {
+                // EOF: clear the handler or the file handle keeps calling it
+                // with empty data and spins a CPU core after phoned exits.
+                handle.readabilityHandler = nil
+                return
+            }
+            guard let line = String(data: data, encoding: .utf8) else { return }
             Task { @MainActor in
                 self?.appendLog(line.trimmingCharacters(in: .whitespacesAndNewlines))
             }
         }
 
+        processGeneration += 1
+        let generation = processGeneration
         proc.terminationHandler = { [weak self] _ in
             Task { @MainActor in
-                self?.stopStream()
-                self?.isRunning = false
-                self?.pendingApprovals = []
-                self?.statusCaption = "Standby"
-                self?.onStateChange?(false)
-                self?.appendLog("Bridge stopped")
+                // Ignore a stale termination callback from a previous process
+                // after the bridge was restarted (token rotate / VM RAM change).
+                guard let self, self.processGeneration == generation else { return }
+                self.stopStream()
+                self.isRunning = false
+                self.pendingApprovals = []
+                self.statusCaption = "Standby"
+                self.onStateChange?(false)
+                self.appendLog("Bridge stopped")
             }
         }
 
@@ -624,7 +671,11 @@ final class BridgeServerController: ObservableObject {
         pollTimer = nil
         vmRefreshTimer?.invalidate()
         vmRefreshTimer = nil
+        processGeneration += 1
+        outputPipe?.fileHandleForReading.readabilityHandler = nil
+        outputPipe = nil
         if let proc = process {
+            proc.terminationHandler = nil
             proc.terminate()
             process = nil
         }
@@ -634,6 +685,8 @@ final class BridgeServerController: ObservableObject {
         pendingApprovals = []
         linuxVM = LinuxVM()
         linuxVMImage = nil
+        linuxVMScreenETag = nil
+        linuxVMScreenRevSeen = -1
         statusCaption = "Standby"
         onStateChange?(false)
         recordEvent(icon: "power.circle.fill", tint: .secondary, title: "Bridge stopped", detail: nil)
@@ -692,11 +745,27 @@ final class BridgeServerController: ObservableObject {
         }
     }
 
+    /// Opt-in phone mirroring. Turning it off stops the MJPEG stream at once;
+    /// turning it on starts streaming only when the bridge is already running.
+    func setMirror(_ on: Bool) {
+        guard mirrorEnabled != on else { return }
+        mirrorEnabled = on
+        UserDefaults.standard.set(on, forKey: "vzrmcp.bridge.mirror")
+        if on {
+            if isRunning { startStream() }
+            else { statusCaption = "Mirror on · starts with the bridge" }
+        } else {
+            stopStream()
+            if isRunning { statusCaption = "Bridge on · mirroring off" }
+        }
+        onStateChange?(isRunning)
+    }
+
     // MARK: REST API Actions
 
     func refreshDevices(autoStartStream: Bool) async {
         guard isRunning, let url = URL(string: "\(baseURL)/api/v1/devices") else { return }
-        guard let (data, _) = try? await URLSession.shared.data(from: url),
+        guard let (data, _) = try? await apiSession.data(from: url),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let list = obj["devices"] as? [[String: Any]] else { return }
 
@@ -713,13 +782,19 @@ final class BridgeServerController: ObservableObject {
         self.activeTransport = active
 
         if autoStartStream {
-            if active == "virtual_demo" {
+            if !mirrorEnabled {
+                if isRunning { statusCaption = "Bridge on · mirroring off" }
+            } else if active == "virtual_demo" {
                 self.showOCROverlay = true
                 await self.observe(revealBoxes: true)
-            } else {
+            } else if !active.isEmpty {
                 self.showOCROverlay = false
                 self.startStream()
             }
+        } else if mirrorEnabled, isRunning, !isStreaming, !isObserving,
+                  !active.isEmpty, active != "virtual_demo" {
+            // Keep an opt-in mirror alive across transport hiccups and restarts.
+            self.startStream()
         }
     }
 
@@ -833,7 +908,7 @@ final class BridgeServerController: ObservableObject {
 
     func refreshApprovals() async {
         guard isRunning, let url = URL(string: "\(baseURL)/api/v1/approvals") else { return }
-        guard let (data, _) = try? await URLSession.shared.data(from: url),
+        guard let (data, _) = try? await apiSession.data(from: url),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let list = obj["pending"] as? [[String: Any]] else { return }
 
@@ -903,17 +978,77 @@ final class BridgeServerController: ObservableObject {
 
     func refreshLinuxVM() async {
         guard isRunning, let url = URL(string: "\(baseURL)/api/v1/vm") else { return }
-        guard let (data, _) = try? await URLSession.shared.data(from: url),
+        guard let (data, _) = try? await apiSession.data(from: url),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
         await MainActor.run { self.applyLinuxVMPayload(obj) }
     }
 
-    func refreshLinuxVMScreen() async {
-        guard isRunning, linuxVM.screenAvailable,
-              let url = URL(string: "\(baseURL)/api/v1/vm/screen?t=\(Int(Date().timeIntervalSince1970 * 1000))") else { return }
-        guard let (data, _) = try? await URLSession.shared.data(from: url),
-              !data.isEmpty, let image = NSImage(data: data) else { return }
-        await MainActor.run { self.linuxVMImage = image }
+    func refreshLinuxVMScreen(force: Bool = true) async {
+        guard isRunning, linuxVM.screenAvailable else { return }
+        // Idle polls only fetch when the server says the screen changed.
+        if !force, linuxVMImage != nil, linuxVMScreenRevSeen == linuxVM.screenRev { return }
+        guard let url = URL(string: "\(baseURL)/api/v1/vm/screen?w=1280&format=jpeg") else { return }
+        var req = URLRequest(url: url)
+        req.setValue("image/jpeg", forHTTPHeaderField: "Accept")
+        if let etag = linuxVMScreenETag, linuxVMImage != nil {
+            req.setValue(etag, forHTTPHeaderField: "If-None-Match")
+        }
+        guard let (data, resp) = try? await apiSession.data(for: req) else { return }
+        let http = resp as? HTTPURLResponse
+        let status = http?.statusCode ?? 200
+        if status == 304 {
+            await MainActor.run {
+                if self.linuxVMImage != nil { self.linuxVMScreenRevSeen = self.linuxVM.screenRev }
+            }
+            return
+        }
+        guard status == 200, !data.isEmpty, let image = NSImage(data: data) else { return }
+        let etag = http?.value(forHTTPHeaderField: "ETag")
+        await MainActor.run {
+            self.linuxVMImage = image
+            self.linuxVMScreenETag = etag
+            self.linuxVMScreenRevSeen = self.linuxVM.screenRev
+        }
+    }
+
+    // MARK: Linux VM interactive control
+
+    var linuxVMControlArmed: Bool {
+        guard let until = linuxVMControlUntil else { return false }
+        return until > Date()
+    }
+
+    /// Mints a 2-minute control token; the screen becomes clickable afterwards.
+    func armLinuxVMControl() async -> Bool {
+        guard isRunning, linuxVM.running, linuxVMControlToken == nil,
+              let obj = await postJSON("/api/v1/vm/control", body: [:]),
+              let token = obj["token"] as? String, !token.isEmpty else { return false }
+        let ttl = (obj["expires_in"] as? NSNumber)?.doubleValue ?? 120
+        await MainActor.run {
+            self.linuxVMControlToken = token
+            self.linuxVMControlUntil = Date().addingTimeInterval(ttl)
+        }
+        return true
+    }
+
+    func disarmLinuxVMControl() {
+        linuxVMControlToken = nil
+        linuxVMControlUntil = nil
+    }
+
+    /// Forwards one input action to the VM's Chromium; on a rejected or
+    /// expired token the control state drops so the next click re-asks.
+    func sendLinuxVMInput(action: String, args: [String: Any] = [:]) async {
+        guard isRunning, let token = linuxVMControlToken, !token.isEmpty else { return }
+        var body: [String: Any] = ["token": token, "action": action]
+        for (key, value) in args { body[key] = value }
+        if let obj = await postJSON("/api/v1/vm/input", body: body), obj["ok"] as? Bool == true {
+            // Give the browser bridge a beat, then pull the fresh frame in.
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            await refreshLinuxVMScreen()
+        } else {
+            await MainActor.run { self.disarmLinuxVMControl() }
+        }
     }
 
     func startLinuxVM() async {
@@ -930,9 +1065,54 @@ final class BridgeServerController: ObservableObject {
             await MainActor.run {
                 self.applyLinuxVMPayload(obj)
                 self.linuxVMImage = nil
+                self.linuxVMScreenETag = nil
+                self.linuxVMScreenRevSeen = -1
+                self.disarmLinuxVMControl()
             }
         }
         await refreshLinuxVM()
+    }
+
+    // MARK: VM memory setting
+
+    func vmMemoryLabel(_ mb: Int) -> String {
+        mb % 1024 == 0 ? "\(mb / 1024) GB" : "\(mb) MB"
+    }
+
+    var vmMemoryLabel: String { vmMemoryLabel(vmMemoryMB) }
+
+    /// Persists the managed Linux VM's RAM and bounces phoned so the new
+    /// VZRMCP_VM_MEMORY_MB takes effect. A running VM is restarted with it.
+    func setVMMemoryMB(_ mb: Int) {
+        let clamped = min(max(mb, 512), 16_384)
+        guard clamped != vmMemoryMB else { return }
+        vmMemoryMB = clamped
+        UserDefaults.standard.set(clamped, forKey: "vzrmcp.vm.memoryMB")
+        let label = vmMemoryLabel(clamped)
+        guard isRunning else {
+            flashToast("VM RAM set to \(label) — applies on next start")
+            return
+        }
+        if linuxVM.busyBuilding {
+            flashToast("VM RAM set to \(label) — applies after this build")
+            return
+        }
+        let wasRunning = linuxVM.running
+        Task { @MainActor in
+            if wasRunning { await self.stopLinuxVM() }
+            self.stop()
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            self.start()
+            self.flashToast("VM RAM set to \(label)")
+            if wasRunning {
+                try? await Task.sleep(nanoseconds: 1_200_000_000)
+                await self.startLinuxVM()
+                if self.linuxVM.state == "stopped" || self.linuxVM.state == "not_created" {
+                    try? await Task.sleep(nanoseconds: 800_000_000)
+                    await self.startLinuxVM()
+                }
+            }
+        }
     }
 
     /// Reads local Apple container VMs for the menus and merges the managed
@@ -1019,6 +1199,7 @@ final class BridgeServerController: ObservableObject {
         vm.browserURL = m["browser_url"] as? String ?? ""
         vm.browserTitle = m["browser_title"] as? String ?? ""
         vm.screenAvailable = m["screen_available"] as? Bool ?? false
+        vm.screenRev = (m["screen_rev"] as? NSNumber)?.intValue ?? 0
         vm.workspaceHost = m["workspace_host"] as? String ?? ""
         vm.workspacePath = m["workspace_path"] as? String ?? "/workspace"
         vm.container = m["container"] as? String ?? vm.container
@@ -1036,6 +1217,12 @@ final class BridgeServerController: ObservableObject {
                 )
             }
         }
+        let wasRunning = linuxVM.running
+        if wasRunning && !vm.running {
+            linuxVMImage = nil
+            linuxVMScreenETag = nil
+            linuxVMScreenRevSeen = -1
+        }
         linuxVM = vm
     }
 
@@ -1045,7 +1232,7 @@ final class BridgeServerController: ObservableObject {
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = try? JSONSerialization.data(withJSONObject: body)
-        guard let (data, _) = try? await URLSession.shared.data(for: req),
+        guard let (data, _) = try? await apiSession.data(for: req),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return nil
         }
@@ -1263,7 +1450,7 @@ enum WT {
     static let ink = Color(hex: 0x04160C)
     static let amberInk = Color(hex: 0x1A1000)
 
-    static let appVersion: String = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "0.7.0"
+    static let appVersion: String = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "0.8.0"
 
     static func mono(_ size: CGFloat, _ weight: Font.Weight = .semibold) -> Font {
         .system(size: size, weight: weight, design: .monospaced)
@@ -3047,6 +3234,8 @@ struct WTLogsView: View {
 struct WTLinuxVMView: View {
     @ObservedObject var controller: BridgeServerController
     private let ticker = Timer.publish(every: 1.2, on: .main, in: .common).autoconnect()
+    @State private var confirmControl = false
+    @State private var typed = ""
 
     private var vm: LinuxVM { controller.linuxVM }
 
@@ -3066,8 +3255,13 @@ struct WTLinuxVMView: View {
             Task {
                 await controller.refreshLinuxVM()
                 if controller.linuxVM.screenAvailable {
-                    await controller.refreshLinuxVMScreen()
+                    await controller.refreshLinuxVMScreen(force: false)
                 }
+            }
+        }
+        .onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) { _ in
+            if let until = controller.linuxVMControlUntil, until <= Date() {
+                controller.disarmLinuxVMControl()
             }
         }
     }
@@ -3090,12 +3284,7 @@ struct WTLinuxVMView: View {
                 ZStack {
                     RoundedRectangle(cornerRadius: 8, style: .continuous).fill(WT.bg)
                     if let image = controller.linuxVMImage, vm.running {
-                        Image(nsImage: image)
-                            .resizable()
-                            .interpolation(.high)
-                            .scaledToFit()
-                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                            .padding(4)
+                        vmScreen(image)
                     } else {
                         VStack(spacing: 8) {
                             Image(systemName: vm.running ? "globe" : "cpu")
@@ -3111,7 +3300,16 @@ struct WTLinuxVMView: View {
                 }
                 .aspectRatio(16.0 / 10.0, contentMode: .fit)
                 .frame(maxWidth: .infinity)
-                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(WT.line2, lineWidth: 1))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(controller.linuxVMControlArmed ? WT.amberLine : WT.line2, lineWidth: controller.linuxVMControlArmed ? 1.5 : 1))
+                .confirmationDialog("Take control of the Linux VM browser?", isPresented: $confirmControl, titleVisibility: .visible) {
+                    Button("Take control for 2 minutes") {
+                        Task { _ = await controller.armLinuxVMControl() }
+                    }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text("Clicks, drags and typed text go to the VM's Chromium for the next two minutes. Never type passwords or payment details.")
+                }
 
                 VStack(alignment: .leading, spacing: 9) {
                     HStack(spacing: 7) {
@@ -3187,6 +3385,152 @@ struct WTLinuxVMView: View {
         case "stopped": return "Start the Linux VM to open its browser and shell."
         default: return "Build and start the Linux VM to open its browser and shell."
         }
+    }
+
+    // MARK: Interactive VM screen (click to take control)
+
+    private func vmScreen(_ image: NSImage) -> some View {
+        GeometryReader { geo in
+            let fitted = fittedRect(for: image, in: geo.size)
+            ZStack {
+                Image(nsImage: image)
+                    .resizable()
+                    .interpolation(.high)
+                    .frame(width: fitted.width, height: fitted.height)
+                    .position(x: fitted.midX, y: fitted.midY)
+                    .allowsHitTesting(false)
+                if controller.linuxVMControlArmed {
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .frame(width: fitted.width, height: fitted.height)
+                        .position(x: fitted.midX, y: fitted.midY)
+                        .gesture(
+                            DragGesture(minimumDistance: 0)
+                                .onEnded { value in
+                                    let distance = hypot(value.translation.width, value.translation.height)
+                                    if distance < 6 {
+                                        let nx = min(max((value.location.x / max(fitted.width, 1)) * 1000, 0), 1000)
+                                        let ny = min(max((value.location.y / max(fitted.height, 1)) * 1000, 0), 1000)
+                                        Task { await controller.sendLinuxVMInput(action: "tap", args: ["x": Double(nx), "y": Double(ny)]) }
+                                    } else {
+                                        let dy = Int(min(max(-value.translation.height * 3.0, -4000), 4000))
+                                        if dy != 0 {
+                                            Task { await controller.sendLinuxVMInput(action: "scroll", args: ["dy": dy]) }
+                                        }
+                                    }
+                                }
+                        )
+                }
+                controlOverlays
+                    .frame(width: fitted.width, height: fitted.height)
+                    .position(x: fitted.midX, y: fitted.midY)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var controlOverlays: some View {
+        if controller.linuxVMControlArmed {
+            VStack(alignment: .trailing, spacing: 6) {
+                HStack {
+                    controlCountdown
+                    Spacer()
+                }
+                Spacer()
+                vmControlBar
+            }
+        } else {
+            VStack {
+                Spacer()
+                Button {
+                    confirmControl = true
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "hand.tap")
+                            .font(.system(size: 11, weight: .bold))
+                        Text(verbatim: "TAKE CONTROL")
+                            .font(WT.mono(9.5, .bold)).tracking(1)
+                    }
+                    .foregroundStyle(WT.amberInk)
+                    .padding(.horizontal, 12)
+                    .frame(height: 26)
+                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(WT.amber))
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(10)
+        }
+    }
+
+    private var controlCountdown: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { _ in
+            let remaining = max(0, Int((controller.linuxVMControlUntil ?? Date()).timeIntervalSinceNow.rounded(.up)))
+            Text(verbatim: "CONTROL · \(remaining)s")
+                .font(WT.mono(9, .bold)).tracking(1)
+                .foregroundStyle(WT.amber)
+                .padding(.horizontal, 8)
+                .frame(height: 20)
+                .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(WT.bg.opacity(0.92)))
+                .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(WT.amberLine, lineWidth: 1))
+        }
+    }
+
+    private var vmControlBar: some View {
+        HStack(spacing: 6) {
+            TextField("Type into the page…", text: $typed)
+                .textFieldStyle(.plain)
+                .font(WT.mono(10.5, .medium))
+                .foregroundStyle(WT.text)
+                .onSubmit(sendTyped)
+            Button { sendTyped() } label: {
+                Image(systemName: "arrow.up.circle.fill")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(typed.isEmpty ? WT.text3 : WT.amber)
+            }
+            .buttonStyle(.plain)
+            .disabled(typed.isEmpty)
+            .help("Send text")
+            vmGlyph("return", "Enter") { sendKey("Enter") }
+            vmGlyph("delete.left", "Backspace") { sendKey("Backspace") }
+            vmGlyph("chevron.left", "Back") { Task { await controller.sendLinuxVMInput(action: "back") } }
+            vmGlyph("arrow.clockwise", "Reload") { Task { await controller.sendLinuxVMInput(action: "reload") } }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(WT.bg.opacity(0.94)))
+        .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(WT.amberLine, lineWidth: 1))
+    }
+
+    private func vmGlyph(_ symbol: String, _ tip: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(WT.text2)
+                .frame(width: 22, height: 22)
+        }
+        .buttonStyle(.plain)
+        .help(tip)
+    }
+
+    private func sendTyped() {
+        let text = typed
+        typed = ""
+        guard !text.isEmpty else { return }
+        Task { await controller.sendLinuxVMInput(action: "type", args: ["text": text]) }
+    }
+
+    private func sendKey(_ key: String) {
+        Task { await controller.sendLinuxVMInput(action: "key", args: ["key": key]) }
+    }
+
+    private func fittedRect(for image: NSImage, in size: CGSize) -> CGRect {
+        let iw = max(image.size.width, 1)
+        let ih = max(image.size.height, 1)
+        let ratio = min(size.width / iw, size.height / ih)
+        let width = iw * ratio
+        let height = ih * ratio
+        return CGRect(x: (size.width - width) / 2, y: (size.height - height) / 2,
+                      width: width, height: height)
     }
 
     private func specRow(_ label: String, _ value: String) -> some View {
@@ -3940,19 +4284,862 @@ struct WatchtowerRootView: View {
     }
 }
 
+// MARK: - Simple Home (VM-first UI) + Menu-Bar Mini Panel
+
+struct SimplePillButton: View {
+    let title: String
+    let icon: String
+    var active: Bool = false
+    var tint: Color = WT.green
+    let action: () -> Void
+    @State private var hover = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: icon).font(.system(size: 11, weight: .semibold))
+                Text(title).font(.system(size: 12, weight: .semibold))
+            }
+            .foregroundStyle(active ? tint : (hover ? WT.text : WT.text2))
+            .padding(.horizontal, 11)
+            .frame(height: 28)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(active ? tint.opacity(0.14) : Color.white.opacity(hover ? 0.06 : 0.03))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(active ? tint.opacity(0.42) : (hover ? WT.line3 : WT.line), lineWidth: 1)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hover = $0 }
+    }
+}
+
+struct SimpleSwitch: View {
+    let isOn: Bool
+    var tint: Color = WT.green
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            ZStack(alignment: isOn ? .trailing : .leading) {
+                Capsule().fill(isOn ? tint : WT.line2).frame(width: 36, height: 21)
+                Circle()
+                    .fill(Color.white)
+                    .frame(width: 17, height: 17)
+                    .padding(2)
+                    .shadow(color: .black.opacity(0.3), radius: 1.5, x: 0, y: 1)
+            }
+            .frame(width: 36, height: 21)
+            .contentShape(Rectangle())
+            .animation(.easeInOut(duration: 0.16), value: isOn)
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private extension View {
+    func simpleCard() -> some View {
+        self
+            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(WT.card))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(WT.line, lineWidth: 1))
+    }
+}
+
+/// One VM row with a quick on/off switch — shared by the window and the
+/// menu-bar mini panel.
+struct VMToggleRow: View {
+    @ObservedObject var controller: BridgeServerController
+    let vm: LinuxVMEntry
+
+    private var stateColor: Color {
+        if vm.isRunning { return WT.green }
+        return vm.state == "error" ? WT.red : WT.text3
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Circle().fill(stateColor).frame(width: 7, height: 7)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(vm.displayName)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(WT.text)
+                    .lineLimit(1)
+                Text(vm.isBusy ? vm.statusText : "\(vm.statusText)  ·  \(vm.detailText)")
+                    .font(WT.mono(9.5, .medium))
+                    .foregroundStyle(WT.text3)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            Spacer(minLength: 6)
+            if vm.isBusy || controller.vmToggleInFlight == vm.id {
+                ProgressView().controlSize(.small).frame(width: 36, height: 21)
+            } else {
+                SimpleSwitch(isOn: vm.isRunning, tint: WT.amber) {
+                    Task { await controller.toggleContainerVM(vm) }
+                }
+                .disabled(controller.vmToggleInFlight != nil)
+                .help(vm.isRunning ? "Turn \(vm.displayName) off" : "Turn \(vm.displayName) on")
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+    }
+}
+
+struct SimpleRootView: View {
+    @ObservedObject var controller: BridgeServerController
+    var onOpenAdvanced: () -> Void
+    var onMiniMode: () -> Void
+
+    var body: some View {
+        ZStack {
+            WT.bg.ignoresSafeArea()
+
+            VStack(spacing: 0) {
+                topBar
+                Rectangle().fill(WT.line).frame(height: 1)
+                ScrollView {
+                    VStack(spacing: 16) {
+                        SimpleVMCard(controller: controller)
+                        SimpleVMListCard(controller: controller)
+                        SimpleMirrorCard(controller: controller)
+                    }
+                    .padding(.horizontal, 22)
+                    .padding(.top, 18)
+                    .padding(.bottom, 26)
+                    .frame(maxWidth: 860)
+                    .frame(maxWidth: .infinity)
+                }
+            }
+
+            if let toast = controller.toast {
+                toastOverlay(toast)
+            }
+        }
+        .preferredColorScheme(.dark)
+        .frame(minWidth: 860, minHeight: 620)
+        .animation(.easeOut(duration: 0.2), value: controller.toast)
+    }
+
+    private var topBar: some View {
+        HStack(spacing: 10) {
+            Color.clear.frame(width: 62, height: 1)
+
+            HStack(spacing: 8) {
+                LoomMark(size: 20)
+                Text("vzrmcp")
+                    .font(.system(size: 14.5, weight: .semibold))
+                    .foregroundStyle(WT.text)
+            }
+
+            Spacer(minLength: 8)
+
+            SimplePillButton(
+                title: controller.isRunning ? "Bridge On" : "Bridge Off",
+                icon: "power",
+                active: controller.isRunning,
+                tint: WT.green
+            ) {
+                withAnimation(.easeInOut(duration: 0.18)) { controller.toggle() }
+            }
+            .help(controller.isRunning ? "Bridge is on — click to stop" : "Bridge is off — click to start")
+
+            SimplePillButton(
+                title: controller.mirrorEnabled ? "Mirror On" : "Mirror Off",
+                icon: "iphone.gen3",
+                active: controller.mirrorEnabled,
+                tint: WT.amber
+            ) {
+                withAnimation(.easeInOut(duration: 0.18)) { controller.setMirror(!controller.mirrorEnabled) }
+            }
+            .help("Optional phone screen mirroring")
+
+            SimplePillButton(title: "Mini", icon: "rectangle.topthird.inset.filled") {
+                onMiniMode()
+            }
+            .help("Mini mode — keep only the menu-bar panel")
+
+            SimplePillButton(title: "Advanced", icon: "slider.horizontal.3") {
+                onOpenAdvanced()
+            }
+            .help("Open the full console (Guard, Connect, Feed, Logs)")
+        }
+        .padding(.leading, 14)
+        .padding(.trailing, 14)
+        .frame(height: 50)
+        .background(LinearGradient(colors: [Color(hex: 0x121A26).opacity(0.96), Color(hex: 0x0A0F16).opacity(0.96)], startPoint: .top, endPoint: .bottom))
+    }
+
+    private func toastOverlay(_ text: String) -> some View {
+        VStack {
+            Spacer()
+            Text(text)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(WT.text)
+                .padding(.horizontal, 14)
+                .frame(height: 32)
+                .background(Capsule().fill(Color(hex: 0x131C28)))
+                .overlay(Capsule().strokeBorder(WT.line3, lineWidth: 1))
+                .shadow(color: .black.opacity(0.5), radius: 16, x: 0, y: 8)
+                .padding(.bottom, 20)
+        }
+        .transition(.move(edge: .bottom).combined(with: .opacity))
+        .allowsHitTesting(false)
+    }
+}
+
+struct SimpleVMListCard: View {
+    @ObservedObject var controller: BridgeServerController
+
+    private var others: [LinuxVMEntry] {
+        controller.containerVMs.filter { $0.id != "vzrmcp-linux-vm" }
+    }
+
+    var body: some View {
+        let vms = others
+        if !vms.isEmpty {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 8) {
+                    Text("Other VMs")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(WT.text)
+                    Text(verbatim: "\(vms.filter { $0.isRunning }.count) on")
+                        .font(WT.mono(10, .medium))
+                        .foregroundStyle(WT.text3)
+                    Spacer()
+                    Button {
+                        Task { await controller.refreshContainerVMs() }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(WT.text3)
+                            .frame(width: 26, height: 26)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Refresh VMs")
+                }
+                .padding(.horizontal, 14)
+                .padding(.top, 12)
+                .padding(.bottom, 6)
+
+                VStack(spacing: 0) {
+                    ForEach(Array(vms.enumerated()), id: \.element.id) { index, vm in
+                        if index > 0 {
+                            Rectangle().fill(WT.line).frame(height: 1).padding(.leading, 32)
+                        }
+                        VMToggleRow(controller: controller, vm: vm)
+                    }
+                }
+                .padding(.bottom, 4)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .simpleCard()
+        }
+    }
+}
+
+struct SimpleMirrorCard: View {
+    @ObservedObject var controller: BridgeServerController
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                Image(systemName: "iphone.gen3")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(controller.mirrorEnabled ? WT.amber : WT.text3)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Phone mirroring")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(WT.text)
+                    Text(mirrorSubtitle)
+                        .font(.system(size: 11))
+                        .foregroundStyle(WT.text2)
+                }
+                Spacer(minLength: 8)
+                SimpleSwitch(isOn: controller.mirrorEnabled, tint: WT.amber) {
+                    controller.setMirror(!controller.mirrorEnabled)
+                }
+                .help("Optional — the bridge and VMs keep working with mirroring off")
+            }
+
+            if controller.mirrorEnabled {
+                if controller.isRunning {
+                    HStack(alignment: .top, spacing: 18) {
+                        WTPhoneView(controller: controller)
+                            .frame(width: 190, height: 402)
+                        VStack(alignment: .leading, spacing: 8) {
+                            if let dev = controller.activeDevice {
+                                Text(dev.name)
+                                    .font(.system(size: 15, weight: .semibold))
+                                    .foregroundStyle(WT.text)
+                                Text("iOS \(dev.osVersion) · \(dev.transportLabel)")
+                                    .font(WT.mono(10.5, .medium))
+                                    .foregroundStyle(WT.text3)
+                            } else {
+                                Text(controller.isStreaming ? "Starting the stream…" : "Looking for a device…")
+                                    .font(.system(size: 13, weight: .medium))
+                                    .foregroundStyle(WT.text2)
+                            }
+                            Text(controller.isStreaming ? "Live phone screen — tap it to interact." : "Waiting for the first frame…")
+                                .font(.system(size: 12))
+                                .foregroundStyle(WT.text2)
+                            Spacer(minLength: 6)
+                            Text("Mirroring is optional. Turn it off any time; the bridge and VMs keep running.")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(WT.text3)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.top, 4)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    Text("Turn the bridge on to mirror your phone.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(WT.text2)
+                }
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .simpleCard()
+    }
+
+    private var mirrorSubtitle: String {
+        if !controller.mirrorEnabled { return "Off — the bridge runs without streaming your phone" }
+        return controller.isRunning ? "On — live phone screen" : "On — starts with the bridge"
+    }
+}
+
+struct SimpleVMCard: View {
+    @ObservedObject var controller: BridgeServerController
+    private let ticker = Timer.publish(every: 1.2, on: .main, in: .common).autoconnect()
+    private let controlTicker = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
+    private let ramOptions = [1024, 2048, 4096, 8192]
+    @State private var confirmControl = false
+    @State private var typed = ""
+
+    private var vm: LinuxVM { controller.linuxVM }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            header
+            screenArea
+            footerLine
+        }
+        .padding(16)
+        .simpleCard()
+        .task { await controller.refreshLinuxVM() }
+        .onReceive(ticker) { _ in
+            Task {
+                await controller.refreshLinuxVM()
+                if controller.linuxVM.screenAvailable {
+                    await controller.refreshLinuxVMScreen(force: false)
+                }
+            }
+        }
+        .onReceive(controlTicker) { _ in
+            if let until = controller.linuxVMControlUntil, until <= Date() {
+                controller.disarmLinuxVMControl()
+            }
+        }
+    }
+
+    private var header: some View {
+        HStack(spacing: 10) {
+            Circle().fill(vm.stateColor).frame(width: 8, height: 8)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Linux VM")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(WT.text)
+                Text(headerSubtitle)
+                    .font(.system(size: 11))
+                    .foregroundStyle(WT.text2)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 8)
+
+            ramMenu
+
+            if vm.running {
+                Button {
+                    controller.revealLinuxVMWorkspace()
+                } label: {
+                    Image(systemName: "folder")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(WT.text2)
+                        .frame(width: 30, height: 30)
+                        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(WT.line2, lineWidth: 1))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(vm.workspaceHost.isEmpty)
+                .help("Reveal the VM workspace in Finder")
+
+                WTButton(title: "Stop", icon: "stop.fill", kind: .ghost, height: 30) {
+                    Task { await controller.stopLinuxVM() }
+                }
+            } else if vm.state == "building_image" || vm.state == "starting" {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text(vm.state == "building_image" ? "Building…" : "Starting…")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(WT.text2)
+                }
+                .frame(height: 30)
+            } else {
+                WTButton(title: "Start", icon: "play.fill", kind: .approve, height: 30) {
+                    Task { await controller.startLinuxVM() }
+                }
+            }
+        }
+    }
+
+    private var headerSubtitle: String {
+        switch vm.state {
+        case "running": return "Running · \(controller.vmMemoryLabel) RAM · Apple container"
+        case "starting": return "Starting…"
+        case "building_image": return "Building the image once — a few minutes…"
+        case "error": return "Error — open Advanced for details"
+        case "stopped": return "Stopped"
+        default: return "Not created yet"
+        }
+    }
+
+    private var ramMenu: some View {
+        Menu {
+            ForEach(ramOptions, id: \.self) { mb in
+                Button {
+                    controller.setVMMemoryMB(mb)
+                } label: {
+                    if mb == controller.vmMemoryMB {
+                        Label(controller.vmMemoryLabel(mb), systemImage: "checkmark")
+                    } else {
+                        Text(controller.vmMemoryLabel(mb))
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "memorychip").font(.system(size: 10.5, weight: .semibold))
+                Text(verbatim: "RAM \(controller.vmMemoryLabel)")
+                    .font(WT.mono(10, .semibold))
+            }
+            .foregroundStyle(WT.text2)
+            .padding(.horizontal, 9)
+            .frame(height: 30)
+            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(WT.line2, lineWidth: 1))
+            .contentShape(Rectangle())
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .help("Memory for the managed Linux VM (restarts the VM to apply)")
+    }
+
+    private var screenArea: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 10, style: .continuous).fill(WT.bg)
+            if let image = controller.linuxVMImage, vm.running {
+                vmScreen(image)
+            } else {
+                VStack(spacing: 8) {
+                    Image(systemName: vm.running ? "globe" : "cpu")
+                        .font(.system(size: 24, weight: .regular))
+                        .foregroundStyle(vm.stateColor.opacity(0.9))
+                    Text(placeholderText)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(WT.text3)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 18)
+                }
+            }
+        }
+        .aspectRatio(16.0 / 10.0, contentMode: .fit)
+        .frame(maxWidth: .infinity)
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
+            .strokeBorder(controller.linuxVMControlArmed ? WT.amberLine : WT.line2, lineWidth: controller.linuxVMControlArmed ? 1.5 : 1))
+        .confirmationDialog("Take control of the Linux VM browser?", isPresented: $confirmControl, titleVisibility: .visible) {
+            Button("Take control for 2 minutes") {
+                Task { _ = await controller.armLinuxVMControl() }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Clicks, drags and typed text go to the VM's Chromium for the next two minutes. Never type passwords or payment details.")
+        }
+    }
+
+    @ViewBuilder
+    private var footerLine: some View {
+        if vm.running {
+            HStack(spacing: 8) {
+                Text(vm.pageLabel)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(WT.text)
+                    .lineLimit(1)
+                if !vm.browserURL.isEmpty && vm.browserURL != "about:blank" {
+                    Text(vm.browserURL)
+                        .font(WT.mono(10, .medium))
+                        .foregroundStyle(WT.text3)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .textSelection(.enabled)
+                }
+                Spacer(minLength: 0)
+            }
+        } else if vm.state == "error" && !vm.detail.isEmpty {
+            Text(vm.detail)
+                .font(.system(size: 11.5))
+                .foregroundStyle(WT.text3)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+        } else {
+            Text(placeholderText)
+                .font(.system(size: 11.5))
+                .foregroundStyle(WT.text3)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var placeholderText: String {
+        switch vm.state {
+        case "running": return "Waiting for the browser's first frame…"
+        case "building_image": return "Building the image (Python 3.12 + Chromium) — one time, a few minutes…"
+        case "starting": return "Booting the Linux VM…"
+        case "error": return "The Linux VM reported an error — open Advanced for details."
+        case "stopped": return "Start the Linux VM to show its browser here."
+        default: return "Start the Linux VM to build it and show its browser here."
+        }
+    }
+
+    // MARK: Interactive VM screen (click to take control)
+
+    private func vmScreen(_ image: NSImage) -> some View {
+        GeometryReader { geo in
+            let fitted = fittedRect(for: image, in: geo.size)
+            ZStack {
+                Image(nsImage: image)
+                    .resizable()
+                    .interpolation(.high)
+                    .frame(width: fitted.width, height: fitted.height)
+                    .position(x: fitted.midX, y: fitted.midY)
+                    .allowsHitTesting(false)
+                if controller.linuxVMControlArmed {
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .frame(width: fitted.width, height: fitted.height)
+                        .position(x: fitted.midX, y: fitted.midY)
+                        .gesture(
+                            DragGesture(minimumDistance: 0)
+                                .onEnded { value in
+                                    let distance = hypot(value.translation.width, value.translation.height)
+                                    if distance < 6 {
+                                        let nx = min(max((value.location.x / max(fitted.width, 1)) * 1000, 0), 1000)
+                                        let ny = min(max((value.location.y / max(fitted.height, 1)) * 1000, 0), 1000)
+                                        Task { await controller.sendLinuxVMInput(action: "tap", args: ["x": Double(nx), "y": Double(ny)]) }
+                                    } else {
+                                        let dy = Int(min(max(-value.translation.height * 3.0, -4000), 4000))
+                                        if dy != 0 {
+                                            Task { await controller.sendLinuxVMInput(action: "scroll", args: ["dy": dy]) }
+                                        }
+                                    }
+                                }
+                        )
+                }
+                controlOverlays
+                    .frame(width: fitted.width, height: fitted.height)
+                    .position(x: fitted.midX, y: fitted.midY)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var controlOverlays: some View {
+        if controller.linuxVMControlArmed {
+            VStack(alignment: .trailing, spacing: 6) {
+                HStack {
+                    controlCountdown
+                    Spacer()
+                }
+                Spacer()
+                vmControlBar
+            }
+        } else {
+            VStack {
+                Spacer()
+                Button {
+                    confirmControl = true
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "hand.tap")
+                            .font(.system(size: 11, weight: .bold))
+                        Text(verbatim: "TAKE CONTROL")
+                            .font(WT.mono(9.5, .bold)).tracking(1)
+                    }
+                    .foregroundStyle(WT.amberInk)
+                    .padding(.horizontal, 12)
+                    .frame(height: 26)
+                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(WT.amber))
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(10)
+        }
+    }
+
+    private var controlCountdown: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { _ in
+            let remaining = max(0, Int((controller.linuxVMControlUntil ?? Date()).timeIntervalSinceNow.rounded(.up)))
+            Text(verbatim: "CONTROL · \(remaining)s")
+                .font(WT.mono(9, .bold)).tracking(1)
+                .foregroundStyle(WT.amber)
+                .padding(.horizontal, 8)
+                .frame(height: 20)
+                .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(WT.bg.opacity(0.92)))
+                .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(WT.amberLine, lineWidth: 1))
+        }
+    }
+
+    private var vmControlBar: some View {
+        HStack(spacing: 6) {
+            TextField("Type into the page…", text: $typed)
+                .textFieldStyle(.plain)
+                .font(WT.mono(10.5, .medium))
+                .foregroundStyle(WT.text)
+                .onSubmit(sendTyped)
+            Button { sendTyped() } label: {
+                Image(systemName: "arrow.up.circle.fill")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(typed.isEmpty ? WT.text3 : WT.amber)
+            }
+            .buttonStyle(.plain)
+            .disabled(typed.isEmpty)
+            .help("Send text")
+            vmGlyph("return", "Enter") { sendKey("Enter") }
+            vmGlyph("delete.left", "Backspace") { sendKey("Backspace") }
+            vmGlyph("chevron.left", "Back") { Task { await controller.sendLinuxVMInput(action: "back") } }
+            vmGlyph("arrow.clockwise", "Reload") { Task { await controller.sendLinuxVMInput(action: "reload") } }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(WT.bg.opacity(0.94)))
+        .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(WT.amberLine, lineWidth: 1))
+    }
+
+    private func vmGlyph(_ symbol: String, _ tip: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(WT.text2)
+                .frame(width: 22, height: 22)
+        }
+        .buttonStyle(.plain)
+        .help(tip)
+    }
+
+    private func sendTyped() {
+        let text = typed
+        typed = ""
+        guard !text.isEmpty else { return }
+        Task { await controller.sendLinuxVMInput(action: "type", args: ["text": text]) }
+    }
+
+    private func sendKey(_ key: String) {
+        Task { await controller.sendLinuxVMInput(action: "key", args: ["key": key]) }
+    }
+
+    private func fittedRect(for image: NSImage, in size: CGSize) -> CGRect {
+        let iw = max(image.size.width, 1)
+        let ih = max(image.size.height, 1)
+        let ratio = min(size.width / iw, size.height / ih)
+        let width = iw * ratio
+        let height = ih * ratio
+        return CGRect(x: (size.width - width) / 2, y: (size.height - height) / 2,
+                      width: width, height: height)
+    }
+}
+
+/// Compact panel that drops down from the menu-bar item: bridge + mirror
+/// switches and quick VM on/off, with nothing else in the way.
+struct MiniPanelView: View {
+    @ObservedObject var controller: BridgeServerController
+    var onOpenWindow: () -> Void
+    var onQuit: () -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                LoomMark(size: 17)
+                Text("vzrmcp")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(WT.text)
+                Spacer()
+                Circle()
+                    .fill(controller.isRunning ? WT.green : WT.text3)
+                    .frame(width: 6, height: 6)
+                Text(controller.isRunning ? "Bridge on" : "Bridge off")
+                    .font(WT.mono(10, .semibold))
+                    .tracking(0.6)
+                    .foregroundStyle(controller.isRunning ? WT.green : WT.text3)
+            }
+            .padding(.horizontal, 14)
+            .frame(height: 40)
+
+            divider
+
+            miniRow(
+                title: "Bridge",
+                subtitle: controller.isRunning ? "Serving on :\(controller.port)" : "Stopped",
+                switchOn: controller.isRunning,
+                tint: WT.green
+            ) {
+                withAnimation(.easeInOut(duration: 0.16)) { controller.toggle() }
+            }
+
+            divider
+
+            miniRow(
+                title: "Mirror phone",
+                subtitle: controller.mirrorEnabled
+                    ? (controller.isRunning ? "Live screen streaming" : "Starts with the bridge")
+                    : "Optional · off",
+                switchOn: controller.mirrorEnabled,
+                tint: WT.amber
+            ) {
+                controller.setMirror(!controller.mirrorEnabled)
+            }
+
+            divider
+
+            HStack(spacing: 8) {
+                Text("VMs")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(WT.text)
+                Text(verbatim: "\(controller.containerVMs.filter { $0.isRunning }.count) on")
+                    .font(WT.mono(10, .medium))
+                    .foregroundStyle(WT.text3)
+                Spacer()
+                Button {
+                    Task { await controller.refreshContainerVMs() }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(WT.text3)
+                        .frame(width: 26, height: 26)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Refresh VMs")
+            }
+            .padding(.horizontal, 14)
+            .frame(height: 34)
+
+            ScrollView {
+                VStack(spacing: 0) {
+                    if controller.containerVMs.isEmpty {
+                        Text("No VMs found")
+                            .font(.system(size: 12))
+                            .foregroundStyle(WT.text3)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 12)
+                    } else {
+                        ForEach(Array(controller.containerVMs.enumerated()), id: \.element.id) { index, vm in
+                            if index > 0 { divider.padding(.leading, 32) }
+                            VMToggleRow(controller: controller, vm: vm)
+                        }
+                    }
+                }
+            }
+            .frame(maxHeight: .infinity)
+
+            divider
+
+            HStack(spacing: 8) {
+                WTButton(title: "Open Window", icon: "macwindow", kind: .primary, height: 30) {
+                    onOpenWindow()
+                }
+                Spacer()
+                WTButton(title: "Quit", kind: .ghost, height: 30) {
+                    onQuit()
+                }
+            }
+            .padding(.horizontal, 12)
+            .frame(height: 50)
+        }
+        .frame(width: 320, height: 452)
+        .background(WT.panel)
+        .preferredColorScheme(.dark)
+    }
+
+    private var divider: some View {
+        Rectangle().fill(WT.line).frame(height: 1)
+    }
+
+    private func miniRow(
+        title: String,
+        subtitle: String,
+        switchOn: Bool,
+        tint: Color,
+        action: @escaping () -> Void
+    ) -> some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(WT.text)
+                Text(subtitle)
+                    .font(.system(size: 11))
+                    .foregroundStyle(WT.text2)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 8)
+            SimpleSwitch(isOn: switchOn, tint: tint, action: action)
+        }
+        .padding(.horizontal, 14)
+        .frame(height: 54)
+    }
+}
+
 // MARK: - App Delegate + Menu Bar Companion
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let controller = BridgeServerController()
     var window: NSWindow?
+    var advancedWindow: NSWindow?
     var statusItem: NSStatusItem?
     var vmsMenuTimer: Timer?
+    var popover: NSPopover?
+    var miniMode = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
 
-        let hosting = NSHostingController(rootView: WatchtowerRootView(controller: controller))
+        let args = CommandLine.arguments
+        let useConsole = args.contains("--console") || args.contains(where: { $0.hasPrefix("--tab=") })
+        let forceMini = args.contains("--mini")
+
+        let rootView: AnyView
+        if forceMini {
+            rootView = AnyView(MiniPanelView(controller: controller, onOpenWindow: {}, onQuit: {}))
+        } else if useConsole {
+            rootView = AnyView(WatchtowerRootView(controller: controller))
+        } else {
+            rootView = AnyView(SimpleRootView(
+                controller: controller,
+                onOpenAdvanced: { [weak self] in self?.openAdvancedWindow() },
+                onMiniMode: { [weak self] in self?.enterMiniMode() }
+            ))
+        }
+
+        let hosting = NSHostingController(rootView: rootView)
         let win = NSWindow(contentViewController: hosting)
         win.title = "vzrmcp"
         win.titleVisibility = .hidden
@@ -3961,8 +5148,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         win.isMovableByWindowBackground = true
         win.backgroundColor = NSColor(srgbRed: 0.027, green: 0.039, blue: 0.059, alpha: 1)
         win.isOpaque = true
-        win.setContentSize(NSSize(width: 1320, height: 860))
-        win.minSize = NSSize(width: 1180, height: 760)
+        if forceMini {
+            win.styleMask = [.titled, .fullSizeContentView]
+            win.isMovableByWindowBackground = false
+            win.setContentSize(NSSize(width: 320, height: 452))
+            win.minSize = NSSize(width: 320, height: 452)
+            win.maxSize = NSSize(width: 320, height: 452)
+        } else if useConsole {
+            win.setContentSize(NSSize(width: 1320, height: 860))
+            win.minSize = NSSize(width: 1180, height: 760)
+        } else {
+            win.setContentSize(NSSize(width: 1080, height: 840))
+            win.minSize = NSSize(width: 860, height: 620)
+        }
         win.isReleasedWhenClosed = false
         win.center()
         win.makeKeyAndOrderFront(nil)
@@ -3982,12 +5180,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         Task { @MainActor in await controller.refreshContainerVMs() }
 
-        let args = CommandLine.arguments
         let autoStart = args.contains("--autostart") || UserDefaults.standard.bool(forKey: "vzrmcp.bridge.autostart")
 
         // Optional headless launch: `vzrmcp.app/Contents/MacOS/VzrmcpBridge --autostart`
         // starts phoned immediately.
-        // Debug snapshot: --snapshot <png path> [--demo] renders the UI offscreen and exits.
+        // Debug snapshot: --snapshot <png path> [--demo] [--mini|--tab=...] renders the UI offscreen and exits.
         if let si = args.firstIndex(of: "--snapshot"), si + 1 < args.count {
             let path = args[si + 1]
             let demo = args.contains("--demo")
@@ -4082,15 +5279,66 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func setupStatusBar() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         self.statusItem = item
+        if let btn = item.button {
+            btn.target = self
+            btn.action = #selector(statusItemClicked(_:))
+            btn.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        }
         refreshMenuBar()
     }
 
-    private func refreshMenuBar() {
-        guard let item = statusItem else { return }
-        if let btn = item.button {
-            let symbol = controller.isRunning ? "antenna.radiowaves.left.and.right" : "antenna.radiowaves.left.and.right.slash"
-            btn.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "vzrmcp")
+    @objc private func statusItemClicked(_ sender: NSStatusBarButton) {
+        if NSApp.currentEvent?.type == .rightMouseUp {
+            closePopover()
+            let menu = buildStatusMenu()
+            if let event = NSApp.currentEvent {
+                NSMenu.popUpContextMenu(menu, with: event, for: sender)
+            }
+        } else {
+            togglePopover(sender)
         }
+    }
+
+    private func togglePopover(_ sender: NSStatusBarButton) {
+        if let pop = popover, pop.isShown {
+            pop.performClose(nil)
+            return
+        }
+        showPopover(for: sender)
+    }
+
+    private func showPopover(for sender: NSStatusBarButton) {
+        let pop = NSPopover()
+        pop.behavior = .transient
+        pop.animates = true
+        pop.contentSize = NSSize(width: 320, height: 452)
+        pop.contentViewController = NSHostingController(rootView: MiniPanelView(
+            controller: controller,
+            onOpenWindow: { [weak self] in self?.openWindowFromTray() },
+            onQuit: { [weak self] in self?.quitApp() }
+        ))
+        popover = pop
+        pop.show(relativeTo: sender.bounds, of: sender, preferredEdge: .minY)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    private func closePopover() {
+        popover?.performClose(nil)
+        popover = nil
+    }
+
+    /// Just the tray icon + tooltip; the popover itself is live SwiftUI.
+    private func refreshMenuBar() {
+        guard let btn = statusItem?.button else { return }
+        let symbol = controller.isRunning ? "antenna.radiowaves.left.and.right" : "antenna.radiowaves.left.and.right.slash"
+        btn.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "vzrmcp")
+        let state = controller.isRunning ? "Bridge on" : "Bridge off"
+        let mirror = controller.isRunning && controller.mirrorEnabled ? " · Mirroring" : ""
+        btn.toolTip = "vzrmcp — \(state)\(mirror)"
+    }
+
+    /// Right-click menu: the classic list of bridge, VM and quit actions.
+    private func buildStatusMenu() -> NSMenu {
         let menu = NSMenu()
         let status = NSMenuItem(title: controller.isRunning ? "vzrmcp: Live (:\(controller.port))" : "vzrmcp: Standby", action: nil, keyEquivalent: "")
         status.isEnabled = false
@@ -4105,9 +5353,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         toggleItem.target = self
         menu.addItem(toggleItem)
 
+        let mirrorItem = NSMenuItem(title: "Mirror Phone Screen", action: #selector(toggleMirrorFromMenu), keyEquivalent: "")
+        mirrorItem.target = self
+        mirrorItem.state = controller.mirrorEnabled ? .on : .off
+        menu.addItem(mirrorItem)
+
         let showItem = NSMenuItem(title: "Show vzrmcp Window", action: #selector(showWindow), keyEquivalent: "o")
         showItem.target = self
         menu.addItem(showItem)
+
+        let miniItem = NSMenuItem(title: "Mini Mode (menu-bar only)", action: #selector(miniModeFromMenu), keyEquivalent: "")
+        miniItem.target = self
+        menu.addItem(miniItem)
         menu.addItem(.separator())
 
         // Active VMs submenu: one click toggles each VM on/off (checkbox = On).
@@ -4141,10 +5398,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let quitItem = NSMenuItem(title: "Quit vzrmcp", action: #selector(quitApp), keyEquivalent: "q")
         quitItem.target = self
         menu.addItem(quitItem)
-        item.menu = menu
+        return menu
     }
 
     @objc private func toggleFromMenu() { controller.toggle() }
+
+    @objc private func toggleMirrorFromMenu() {
+        controller.setMirror(!controller.mirrorEnabled)
+        refreshMenuBar()
+    }
+
+    @objc private func miniModeFromMenu() { enterMiniMode() }
 
     @objc private func toggleVMFromMenu(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? String,
@@ -4163,8 +5427,70 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func showWindow() {
+        closePopover()
+        leaveMiniMode()
         window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    /// Mini mode: hide every window and the Dock icon, leaving only the
+    /// menu-bar item and its panel for quick bridge/VM switches.
+    func enterMiniMode() {
+        guard !miniMode else {
+            if let btn = statusItem?.button { showPopover(for: btn) }
+            return
+        }
+        miniMode = true
+        closePopover()
+        window?.orderOut(nil)
+        advancedWindow?.orderOut(nil)
+        NSApp.setActivationPolicy(.accessory)
+        if let btn = statusItem?.button {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.miniMode else { return }
+                self.showPopover(for: btn)
+            }
+        }
+    }
+
+    private func leaveMiniMode() {
+        guard miniMode else { return }
+        miniMode = false
+        NSApp.setActivationPolicy(.regular)
+    }
+
+    private func openWindowFromTray() {
+        closePopover()
+        leaveMiniMode()
+        window?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    /// The full Watchtower console (Guard, Connect, Feed, Logs, palette)
+    /// opens in its own window so the simple home stays untouched.
+    func openAdvancedWindow() {
+        if let adv = advancedWindow {
+            leaveMiniMode()
+            adv.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
+        let hosting = NSHostingController(rootView: WatchtowerRootView(controller: controller))
+        let adv = NSWindow(contentViewController: hosting)
+        adv.title = "vzrmcp — Console"
+        adv.titleVisibility = .hidden
+        adv.titlebarAppearsTransparent = true
+        adv.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
+        adv.isMovableByWindowBackground = true
+        adv.backgroundColor = NSColor(srgbRed: 0.027, green: 0.039, blue: 0.059, alpha: 1)
+        adv.isOpaque = true
+        adv.setContentSize(NSSize(width: 1320, height: 860))
+        adv.minSize = NSSize(width: 1180, height: 760)
+        adv.isReleasedWhenClosed = false
+        adv.center()
+        adv.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        advancedWindow = adv
     }
 
     @objc private func quitApp() {
@@ -4177,7 +5503,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        true
+        !miniMode
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag { showWindow() }
+        return true
     }
 }
 
