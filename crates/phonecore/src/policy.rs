@@ -225,11 +225,19 @@ impl PolicyFirewall {
     ) -> PolicyVerdict {
         // 1. Check for one-time human approval consumption first.
         if let Some(tid) = approval_ticket_id {
+            if let Some(existing) = self.tickets.get(tid) {
+                if existing.approved.is_none() {
+                    return PolicyVerdict::Deny {
+                        risk: existing.risk,
+                        reason: format!("Approval ticket {tid} is still pending human approval."),
+                    };
+                }
+            }
             if let Some(ticket) = self.tickets.remove(tid) {
                 if ticket.approved != Some(true) {
                     return PolicyVerdict::Deny {
                         risk: ticket.risk,
-                        reason: format!("Approval ticket {tid} was not approved."),
+                        reason: format!("Approval ticket {tid} was rejected."),
                     };
                 }
                 if ticket.action_kind != action.kind_name()
@@ -346,6 +354,26 @@ impl PolicyFirewall {
             approved: None,
         };
         self.tickets.insert(tid.clone(), ticket);
+        // Keep ticket storage bounded so unconsumed or rejected tickets cannot grow without limit.
+        const MAX_TICKETS: usize = 256;
+        if self.tickets.len() > MAX_TICKETS {
+            let stale_keys: Vec<String> = self
+                .tickets
+                .iter()
+                .filter(|(_, t)| t.approved == Some(false))
+                .map(|(k, _)| k.clone())
+                .collect();
+            for key in stale_keys {
+                self.tickets.remove(&key);
+            }
+            while self.tickets.len() > MAX_TICKETS {
+                if let Some(oldest) = self.tickets.keys().next().cloned() {
+                    self.tickets.remove(&oldest);
+                } else {
+                    break;
+                }
+            }
+        }
         PolicyVerdict::RequireApproval {
             ticket_id: tid,
             risk,

@@ -139,9 +139,27 @@ cp apple/PhoneUseKit/.build/release/continuity-adapter "$OUT_APP/Contents/MacOS/
 chmod +x "$OUT_APP/Contents/MacOS/continuity-adapter"
 cp "$ICON_TMP/AppIcon.icns" "$OUT_APP/Contents/Resources/AppIcon.icns"
 
+SWIFT_SOURCES=(
+  apps/desktop-bridge/Sources/Models.swift
+  apps/desktop-bridge/Sources/Services.swift
+  apps/desktop-bridge/Sources/Stores.swift
+  apps/desktop-bridge/Sources/Views/OverviewVMView.swift
+  apps/desktop-bridge/Sources/Views/PhoneView.swift
+  apps/desktop-bridge/Sources/Views/ApprovalsView.swift
+  apps/desktop-bridge/Sources/Views/ConnectView.swift
+  apps/desktop-bridge/Sources/Views/ActivityView.swift
+  apps/desktop-bridge/Sources/Views/SettingsView.swift
+  apps/desktop-bridge/Sources/Views/MenuBarPopoverView.swift
+  apps/desktop-bridge/Sources/Views/MainWindowView.swift
+  apps/desktop-bridge/Sources/VzrmcpApp.swift
+)
+
 swiftc -O -parse-as-library \
-  -framework AppKit -framework SwiftUI -framework Foundation -framework WebKit -framework CoreImage \
-  apps/desktop-bridge/VzrmcpBridgeApp.swift \
+  -target arm64-apple-macos15.0 \
+  -framework AppKit -framework SwiftUI -framework Foundation \
+  -framework CoreImage -framework ImageIO \
+  -framework ServiceManagement -framework UserNotifications \
+  "${SWIFT_SOURCES[@]}" \
   -o "$OUT_APP/Contents/MacOS/VzrmcpBridge"
 
 cat > "$OUT_APP/Contents/Info.plist" <<'PLIST'
@@ -157,8 +175,8 @@ cat > "$OUT_APP/Contents/Info.plist" <<'PLIST'
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>CFBundleName</key><string>vzrmcp</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.8.1</string>
-  <key>CFBundleVersion</key><string>10</string>
+  <key>CFBundleShortVersionString</key><string>0.9.0</string>
+  <key>CFBundleVersion</key><string>11</string>
   <key>LSMinimumSystemVersion</key><string>15.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSAppTransportSecurity</key>

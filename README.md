@@ -10,18 +10,18 @@
 
 > **New to developer tools?** Start with the plain-English, zero-jargon walkthrough: **[How to Use vzrmcp (Step-by-Step Guide)](docs/HOW_TO_USE.md)**.
 
-## Downloads (`v0.8.1`)
+## Downloads (`v0.9.0`)
 
 | Download | Platform | What's Inside |
 | :--- | :--- | :--- |
 | **[`Vezir-sideload-universal-1.0-81.ipa`](https://github.com/Mesutcydev/vzrmcp/releases/download/v0.2.0/Vezir-sideload-universal-1.0-81.ipa)** | **iOS 27+ (Sideload)** | Clean universal IPA (no restricted entitlements, 1 App ID, no ExtensionKit issues) — works with AltStore, SideStore, Sideloadly, Feather & Free Apple IDs |
-| **[`vzrmcp-macOS-v0.8.1.zip`](https://github.com/Mesutcydev/vzrmcp/releases/download/v0.8.1/vzrmcp-macOS-v0.8.1.zip)** | macOS 15+ (Apple Silicon) | Ready-to-run `vzrmcp.app` — clean **iOS-style VM-first home** (grouped cards, iOS switches, Linux VM screen, Start/Stop, RAM menu, VM switches, optional phone mirroring), **Mini** menu-bar panel, **Advanced** Watchtower console, Linux VM sandbox in an Apple container with Python 3.12 shell + headless Chromium, ON/OFF bridge, CoreDevice + iPhone Mirroring + Simulator drivers, QR pairing |
-| **[`SHA256SUMS.txt`](https://github.com/Mesutcydev/vzrmcp/releases/download/v0.8.1/SHA256SUMS.txt)** | All | SHA-256 verification checksums |
+| **[`vzrmcp-macOS-v0.9.0.zip`](https://github.com/Mesutcydev/vzrmcp/releases/download/v0.9.0/vzrmcp-macOS-v0.9.0.zip)** | macOS 15+ (Apple Silicon) | Ready-to-run `vzrmcp.app` — **unified native macOS 15 SwiftUI app** (`NavigationSplitView`, unified toolbar with device picker, native `Settings` `⌘,`, vibrant `MenuBarExtra`), near-zero idle CPU via SSE push events & cached `container`/`xcrun` probes, `O(N)` JSON parser, Linux VM sandbox (Python 3.12 + threaded Playwright Chromium with direct JPEG & trackpad scroll), Policy Firewall approvals with notifications, and QR pairing |
+| **[`SHA256SUMS.txt`](https://github.com/Mesutcydev/vzrmcp/releases/download/v0.9.0/SHA256SUMS.txt)** | All | SHA-256 verification checksums |
 
 
-![vzrmcp macOS app — Watchtower UI](docs/screenshots/watchtower.jpg)
+![vzrmcp macOS app](docs/screenshots/watchtower.jpg)
 
-*The macOS app opens in a simple **iOS-style** VM-first home (grouped inset cards, iOS switches, Linux VM screen + Start/Stop + RAM menu, VM on/off list, optional phone mirroring) that follows the system light/dark appearance. Phone mirroring is off by default and toggles on demand; **Mini** hides the window and Dock icon so only the menu-bar panel (bridge switch, mirror switch, VMs) stays. **Advanced** opens the full **Watchtower** console: an event feed, live phone stage, Guard approval queue, Connect/Feed/Logs pages, and a ⌘K command palette.*
+*The macOS app uses a single unified native macOS 15 interface (`NavigationSplitView` sidebar, unified toolbar with active device switcher, native `Settings` window `⌘,`, and vibrant translucent `MenuBarExtra` popover) that adapts automatically to Light, Dark, and High Contrast appearances. Closing the window keeps `phoned` running quietly in the menu bar at 0% idle CPU via Server-Sent Events (`/api/v1/events`) instead of polling.*
 ---
 
 ## Linux VM sandbox with a browser (Apple containers, no Docker)
@@ -68,7 +68,7 @@ Most iPhone automation tools hardcode a single brittle driver, send unredacted f
 ```mermaid
 flowchart TB
     subgraph Clients["Desktop Apps, Vezir & AI Agents"]
-        MacApp["macOS App\nvzrmcp.app\n(SwiftUI + WKWebView + Menu Bar)"]
+        MacApp["macOS App\nvzrmcp.app\n(Native SwiftUI + MenuBarExtra)"]
         LinuxApp["Linux App\nvzrmcp-bridge\n(GTK + WebKit2GTK + systemd)"]
         Vezir["Vezir Personal Assistant\n(Settings > Connections > vzrmcp)"]
         Agents["Claude Code · Codex · Cursor\n(stdio / Streamable HTTP MCP)"]

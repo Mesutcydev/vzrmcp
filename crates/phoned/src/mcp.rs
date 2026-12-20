@@ -3,9 +3,61 @@
 use std::collections::BTreeMap;
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
+
+static RECIPE_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn lock_unpoison<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Zero-dependency push notification bus for SSE (`/api/v1/events`).
+/// Clients wait on the condvar with zero CPU until a state change fires.
+pub struct EventBus {
+    state: Mutex<(u64, String)>,
+    cv: Condvar,
+}
+
+impl EventBus {
+    pub fn new() -> Self {
+        Self {
+            state: Mutex::new((1, "ready".to_string())),
+            cv: Condvar::new(),
+        }
+    }
+
+    pub fn publish(&self, topic: &str) {
+        let mut guard = lock_unpoison(&self.state);
+        guard.0 = guard.0.wrapping_add(1);
+        guard.1 = topic.to_string();
+        self.cv.notify_all();
+    }
+
+    pub fn current_seq(&self) -> u64 {
+        lock_unpoison(&self.state).0
+    }
+
+    /// Waits up to `timeout` for a sequence newer than `last_seq`.
+    /// Returns `Some((new_seq, topic))` on change or `None` on timeout.
+    pub fn wait_next(&self, last_seq: u64, timeout: Duration) -> Option<(u64, String)> {
+        let guard = lock_unpoison(&self.state);
+        if guard.0 != last_seq {
+            return Some(guard.clone());
+        }
+        let (guard, _) = self
+            .cv
+            .wait_timeout_while(guard, timeout, |s| s.0 == last_seq)
+            .unwrap_or_else(|e| e.into_inner());
+        if guard.0 != last_seq {
+            Some(guard.clone())
+        } else {
+            None
+        }
+    }
+}
 
 use phonecore::json::{self, JsonValue};
 use phonecore::policy::{PolicyConfig, PolicyFirewall, PolicyVerdict};
@@ -80,10 +132,12 @@ pub struct DaemonController {
     firewall: Mutex<PolicyFirewall>,
     frame_slot: FrameSlot,
     recipes_path: PathBuf,
+    recipes_lock: Mutex<()>,
     preview_cache: Mutex<Option<CachedPreview>>,
     preview_capture_lock: Mutex<()>,
     preview_overlay: Mutex<Option<PreviewOverlay>>,
     vm: Arc<LinuxVmHost>,
+    events: Arc<EventBus>,
 }
 
 /// Metadata for one preview frame response. `overlay` and `redactions` are
@@ -121,8 +175,7 @@ struct PreviewOverlay {
 
 const PREVIEW_CACHE_TTL: Duration = Duration::from_millis(450);
 
-fn fnv1a(bytes: &[u8]) -> u64 {
-    let mut hash: u64 = 0xcbf29ce484222325;
+fn fnv1a_update(mut hash: u64, bytes: &[u8]) -> u64 {
     for byte in bytes {
         hash ^= *byte as u64;
         hash = hash.wrapping_mul(0x100000001b3);
@@ -131,11 +184,11 @@ fn fnv1a(bytes: &[u8]) -> u64 {
 }
 
 fn preview_etag(jpeg: &[u8], device_id: &str, frame_seq: u64) -> String {
-    let mut seed = Vec::with_capacity(jpeg.len() + device_id.len() + 16);
-    seed.extend_from_slice(jpeg);
-    seed.extend_from_slice(device_id.as_bytes());
-    seed.extend_from_slice(&frame_seq.to_le_bytes());
-    format!("\"{:016x}\"", fnv1a(&seed))
+    let mut hash: u64 = 0xcbf29ce484222325;
+    hash = fnv1a_update(hash, jpeg);
+    hash = fnv1a_update(hash, device_id.as_bytes());
+    hash = fnv1a_update(hash, &frame_seq.to_le_bytes());
+    format!("\"{hash:016x}\"")
 }
 
 fn decode_base64(input: &str) -> Option<Vec<u8>> {
@@ -198,48 +251,87 @@ impl DaemonController {
         Self::with_recipes_path(initial, default_recipes_path())
     }
 
+    /// Creates a controller without running blocking `xcrun` / `continuity-adapter`
+    /// probes on the startup thread, so `phoned serve` binds its HTTP port immediately.
+    pub fn new_deferred(initial: Option<ActiveTransportKind>) -> Self {
+        Self::build(initial.unwrap_or(ActiveTransportKind::VirtualDemo), default_recipes_path())
+    }
+
     pub fn with_recipes_path(initial: Option<ActiveTransportKind>, recipes_path: PathBuf) -> Self {
-        let mirror = ContinuityMirrorTransport::new();
-        let simctl = SimCtlTransport::new();
-        let coredevice = CoreDeviceTransport::new();
-        let demo = VirtualDemoTransport::new();
+        let ctrl = Self::build(initial.unwrap_or(ActiveTransportKind::VirtualDemo), recipes_path);
+        if initial.is_none() {
+            ctrl.detect_best_transport();
+        }
+        ctrl
+    }
 
-        let chosen = initial.unwrap_or_else(|| {
-            // Always prefer a real physical iPhone over Simulators!
-            if coredevice.descriptor().connected {
-                ActiveTransportKind::CoreDevice
-            } else if ContinuityMirrorTransport::is_window_visible() {
-                ActiveTransportKind::ContinuityMirror
-            } else if !crate::transports::discover_booted_simulators().is_empty() {
-                ActiveTransportKind::SimCtl
-            } else {
-                ActiveTransportKind::VirtualDemo
-            }
-        });
-
+    fn build(chosen: ActiveTransportKind, recipes_path: PathBuf) -> Self {
+        let events = Arc::new(EventBus::new());
+        let vm = Arc::new(LinuxVmHost::new());
+        let bus = Arc::clone(&events);
+        vm.set_on_change(Arc::new(move |topic| bus.publish(topic)));
         Self {
-            mirror,
-            simctl,
-            coredevice,
-            demo,
+            mirror: ContinuityMirrorTransport::new(),
+            simctl: SimCtlTransport::new(),
+            coredevice: CoreDeviceTransport::new(),
+            demo: VirtualDemoTransport::new(),
             active: Mutex::new(chosen),
             firewall: Mutex::new(PolicyFirewall::new(PolicyConfig::default())),
             frame_slot: FrameSlot::new(),
             recipes_path,
+            recipes_lock: Mutex::new(()),
             preview_cache: Mutex::new(None),
             preview_capture_lock: Mutex::new(()),
             preview_overlay: Mutex::new(None),
-            vm: Arc::new(LinuxVmHost::new()),
+            vm,
+            events,
         }
     }
 
+    pub fn detect_best_transport(&self) {
+        // Always prefer a real physical iPhone over Simulators!
+        let chosen = if self.coredevice.descriptor().connected {
+            ActiveTransportKind::CoreDevice
+        } else if ContinuityMirrorTransport::is_window_visible() {
+            ActiveTransportKind::ContinuityMirror
+        } else if !crate::transports::discover_booted_simulators().is_empty() {
+            ActiveTransportKind::SimCtl
+        } else {
+            ActiveTransportKind::VirtualDemo
+        };
+        let mut active = lock_unpoison(&self.active);
+        if *active != chosen {
+            *active = chosen;
+            drop(active);
+            self.clear_preview();
+            self.events.publish("devices");
+        }
+    }
+
+    /// Starts non-blocking background helpers for `phoned serve`:
+    /// 1) VM idle auto-stop reaper (sleeps 30s, zero idle subprocesses)
+    /// 2) Asynchronous initial device detection when `--transport` wasn't forced.
+    pub fn start_background_services(self: &Arc<Self>, auto_detect: bool) {
+        self.vm.start_idle_reaper();
+        if auto_detect {
+            let ctrl = Arc::clone(self);
+            let _ = thread::Builder::new().name("transport-probe".into()).spawn(move || {
+                ctrl.detect_best_transport();
+            });
+        }
+    }
+
+    pub fn event_bus(&self) -> &Arc<EventBus> {
+        &self.events
+    }
+
     fn clear_preview(&self) {
-        *self.preview_cache.lock().unwrap() = None;
-        *self.preview_overlay.lock().unwrap() = None;
+        *lock_unpoison(&self.preview_cache) = None;
+        *lock_unpoison(&self.preview_overlay) = None;
     }
 
     fn current_transport(&self) -> &dyn DeviceTransport {
-        match *self.active.lock().unwrap() {
+        match *lock_unpoison(&self.active) {
             ActiveTransportKind::ContinuityMirror => &self.mirror,
             ActiveTransportKind::SimCtl => &self.simctl,
             ActiveTransportKind::CoreDevice => &self.coredevice,
@@ -248,7 +340,7 @@ impl DaemonController {
     }
 
     pub fn active_kind(&self) -> ActiveTransportKind {
-        *self.active.lock().unwrap()
+        *lock_unpoison(&self.active)
     }
 
     pub fn vm_status(&self) -> JsonValue {
@@ -429,8 +521,10 @@ impl DaemonController {
 
     pub fn select_transport(&self, name: &str) -> JsonValue {
         if let Some(kind) = ActiveTransportKind::from_str(name) {
-            *self.active.lock().unwrap() = kind;
+            *lock_unpoison(&self.active) = kind;
+            self.frame_slot.clear();
             self.clear_preview();
+            self.events.publish("devices");
             JsonValue::object(vec![
                 ("ok", JsonValue::Bool(true)),
                 ("active_transport", JsonValue::String(kind.as_str().into())),
@@ -452,20 +546,21 @@ impl DaemonController {
     /// Picks a specific device (UDID or name) among connected phones/simulators.
     pub fn select_device(&self, query: &str) -> JsonValue {
         if let Some(found) = self.coredevice.select_device(query) {
-            *self.active.lock().unwrap() = ActiveTransportKind::CoreDevice;
+            *lock_unpoison(&self.active) = ActiveTransportKind::CoreDevice;
+            self.frame_slot.clear();
             self.clear_preview();
+            self.events.publish("devices");
             return JsonValue::object(vec![
                 ("ok", JsonValue::Bool(true)),
                 ("active_transport", JsonValue::String("coredevice".into())),
                 ("device", found.to_json()),
             ]);
         }
-        if let Some(found) = crate::transports::discover_booted_simulators()
-            .into_iter()
-            .find(|p| p.device_id.eq_ignore_ascii_case(query) || p.name.eq_ignore_ascii_case(query))
-        {
-            *self.active.lock().unwrap() = ActiveTransportKind::SimCtl;
+        if let Some(found) = self.simctl.select_device(query) {
+            *lock_unpoison(&self.active) = ActiveTransportKind::SimCtl;
+            self.frame_slot.clear();
             self.clear_preview();
+            self.events.publish("devices");
             return JsonValue::object(vec![
                 ("ok", JsonValue::Bool(true)),
                 ("active_transport", JsonValue::String("simctl".into())),
@@ -625,12 +720,13 @@ impl DaemonController {
                 return PreviewOutcome::Unavailable(error);
             }
         };
-        let snapshot = self.frame_slot.latest().map(|(_, s)| s);
-        let frame_seq = snapshot.as_ref().map(|s| s.frame_seq).unwrap_or(0);
-        let etag = preview_etag(&jpeg, &descriptor.device_id, frame_seq);
-        let meta = self.preview_meta_for(&descriptor, snapshot.as_ref(), &etag);
+        let meta = self.frame_slot.with_latest(|snapshot| {
+            let frame_seq = snapshot.map(|s| s.frame_seq).unwrap_or(0);
+            let etag = preview_etag(&jpeg, &descriptor.device_id, frame_seq);
+            self.preview_meta_for(&descriptor, snapshot, &etag)
+        });
         let cached = CachedPreview { jpeg, captured_at: Instant::now(), meta };
-        *self.preview_cache.lock().unwrap() = Some(cached.clone());
+        *lock_unpoison(&self.preview_cache) = Some(cached.clone());
         drop(capture_guard);
         outcome(cached)
     }
@@ -638,22 +734,23 @@ impl DaemonController {
     pub fn observe(&self) -> Result<ScreenSnapshot, String> {
         let snap = self.current_transport().observe().map_err(|e| e.to_string())?;
         self.frame_slot.publish(snap.clone());
-        *self.preview_overlay.lock().unwrap() = None;
+        *lock_unpoison(&self.preview_overlay) = None;
         self.store_observed_frame(&snap);
         Ok(snap)
     }
 
     /// True when the last observed screen has a secure field or a redaction. The
     /// raw picture of such a screen must not leave this Mac for a remote caller.
+    /// Zero-copy check (never clones `screenshot_b64`).
     pub fn screen_is_secure(&self) -> bool {
-        self.frame_slot
-            .latest()
-            .map(|(_, s)| !s.redactions.is_empty() || s.elements.iter().any(|e| e.is_secure))
-            .unwrap_or(false)
+        self.frame_slot.with_latest(|snap| {
+            snap.map(|s| !s.redactions.is_empty() || s.elements.iter().any(|e| e.is_secure))
+                .unwrap_or(false)
+        })
     }
 
     pub fn capture_frame_jpeg(&self) -> Result<Vec<u8>, String> {
-        match *self.active.lock().unwrap() {
+        match *lock_unpoison(&self.active) {
             ActiveTransportKind::ContinuityMirror => self.mirror.capture_frame_jpeg().map_err(|e| e.to_string()),
             ActiveTransportKind::SimCtl => self.simctl.capture_frame_jpeg().map_err(|e| e.to_string()),
             ActiveTransportKind::CoreDevice => self.coredevice.capture_frame_jpeg().map_err(|e| e.to_string()),
@@ -701,7 +798,14 @@ impl DaemonController {
                     ("error", JsonValue::String(err.to_string())),
                 ]),
             },
-            PolicyVerdict::RequireApproval { .. } | PolicyVerdict::Deny { .. } => JsonValue::object(vec![
+            PolicyVerdict::RequireApproval { .. } => {
+                self.events.publish("approvals");
+                JsonValue::object(vec![
+                    ("executed", JsonValue::Bool(false)),
+                    ("verdict", verdict.to_json()),
+                ])
+            }
+            PolicyVerdict::Deny { .. } => JsonValue::object(vec![
                 ("executed", JsonValue::Bool(false)),
                 ("verdict", verdict.to_json()),
             ]),
@@ -709,7 +813,7 @@ impl DaemonController {
     }
 
     pub fn list_pending_approvals(&self) -> JsonValue {
-        let pending = self.firewall.lock().unwrap().list_pending_tickets();
+        let pending = lock_unpoison(&self.firewall).list_pending_tickets();
         JsonValue::object(vec![(
             "pending",
             JsonValue::Array(pending.into_iter().map(|t| t.to_json()).collect()),
@@ -717,12 +821,15 @@ impl DaemonController {
     }
 
     pub fn decide_approval(&self, ticket_id: &str, approve: bool) -> JsonValue {
-        let updated = self.firewall.lock().unwrap().decide_ticket(ticket_id, approve);
+        let updated = lock_unpoison(&self.firewall).decide_ticket(ticket_id, approve);
         match updated {
-            Some(ticket) => JsonValue::object(vec![
-                ("ok", JsonValue::Bool(true)),
-                ("ticket", ticket.to_json()),
-            ]),
+            Some(ticket) => {
+                self.events.publish("approvals");
+                JsonValue::object(vec![
+                    ("ok", JsonValue::Bool(true)),
+                    ("ticket", ticket.to_json()),
+                ])
+            }
             None => JsonValue::object(vec![
                 ("ok", JsonValue::Bool(false)),
                 ("error", JsonValue::String(format!("Unknown ticket: {ticket_id}"))),
@@ -979,7 +1086,8 @@ impl DaemonController {
                     ("error", JsonValue::String(format!("Timed out after {timeout_ms} ms waiting for '{target}'."))),
                 ]);
             }
-            thread::sleep(std::time::Duration::from_millis(500));
+            let remaining = std::time::Duration::from_millis(timeout_ms).saturating_sub(started.elapsed());
+            thread::sleep(remaining.min(std::time::Duration::from_millis(1500)));
         }
     }
 
@@ -1011,11 +1119,15 @@ impl DaemonController {
         if let Some(dir) = self.recipes_path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| format!("Could not create recipe folder: {e}"))?;
         }
-        let tmp = self.recipes_path.with_extension("json.tmp");
+        let seq = RECIPE_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp = self.recipes_path.with_extension(format!("json.{}.{}.tmp", std::process::id(), seq));
         let body = JsonValue::Object(recipes.clone()).to_json_string();
         std::fs::write(&tmp, body).map_err(|e| format!("Could not write recipes: {e}"))?;
-        std::fs::rename(&tmp, &self.recipes_path)
-            .map_err(|e| format!("Could not save recipes: {e}"))
+        if let Err(e) = std::fs::rename(&tmp, &self.recipes_path) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(format!("Could not save recipes: {e}"));
+        }
+        Ok(())
     }
 
     pub fn recipe_list(&self) -> JsonValue {
@@ -1069,6 +1181,7 @@ impl DaemonController {
             .chars()
             .take(200)
             .collect::<String>();
+        let _guard = lock_unpoison(&self.recipes_lock);
         let mut recipes = self.load_recipes();
         if recipes.len() >= 50 && !recipes.contains_key(&key) {
             return JsonValue::object(vec![
@@ -1138,6 +1251,7 @@ impl DaemonController {
             .and_then(|v| v.as_str())
             .unwrap_or("");
         let key = Self::cleanup_name(raw_name);
+        let _guard = lock_unpoison(&self.recipes_lock);
         let mut recipes = self.load_recipes();
         if recipes.remove(&key).is_none() {
             return JsonValue::object(vec![
@@ -1840,7 +1954,7 @@ fn resolve_app_bundle_id(raw: &str) -> String {
     if trimmed.contains('.') && !trimmed.contains(' ') {
         return trimmed.to_string();
     }
-    match trimmed.to_ascii_lowercase().as_str() {
+    match trimmed.to_lowercase().as_str() {
         "safari" | "browser" => "com.apple.mobilesafari".into(),
         "settings" | "ayarlar" => "com.apple.Preferences".into(),
         "calculator" | "hesap makinesi" => "com.apple.calculator".into(),
@@ -2250,8 +2364,8 @@ pub fn handle_mcp_jsonrpc(controller: &DaemonController, msg: &JsonValue) -> Opt
             (
                 "serverInfo",
                 JsonValue::object(vec![
-                    ("name", JsonValue::String("vzrmcp-phoned (phoneloom)".into())),
-                    ("version", JsonValue::String("0.5.0".into())),
+                    ("name", JsonValue::String("vzrmcp-phoned".into())),
+                    ("version", JsonValue::String("0.9.0".into())),
                 ]),
             ),
             (
@@ -2300,10 +2414,19 @@ pub fn handle_mcp_jsonrpc(controller: &DaemonController, msg: &JsonValue) -> Opt
                 .unwrap_or("");
             match controller.mcp_prompt_get(name) {
                 Some(result) => result,
-                None => JsonValue::object(vec![(
-                    "error",
-                    JsonValue::String(format!("Unknown prompt: {name}")),
-                )]),
+                None => {
+                    return Some(JsonValue::object(vec![
+                        ("jsonrpc", JsonValue::String("2.0".into())),
+                        ("id", req_id),
+                        (
+                            "error",
+                            JsonValue::object(vec![
+                                ("code", JsonValue::Number(-32602.0)),
+                                ("message", JsonValue::String(format!("Unknown prompt: {name}"))),
+                            ]),
+                        ),
+                    ]));
+                }
             }
         }
         "resources/list" => controller.mcp_resources_list(),
@@ -2315,16 +2438,34 @@ pub fn handle_mcp_jsonrpc(controller: &DaemonController, msg: &JsonValue) -> Opt
                 .unwrap_or("");
             match controller.mcp_resource_read(uri) {
                 Some(result) => result,
-                None => JsonValue::object(vec![(
-                    "error",
-                    JsonValue::String(format!("Unknown or unavailable resource: {uri}")),
-                )]),
+                None => {
+                    return Some(JsonValue::object(vec![
+                        ("jsonrpc", JsonValue::String("2.0".into())),
+                        ("id", req_id),
+                        (
+                            "error",
+                            JsonValue::object(vec![
+                                ("code", JsonValue::Number(-32002.0)),
+                                ("message", JsonValue::String(format!("Unknown or unavailable resource: {uri}"))),
+                            ]),
+                        ),
+                    ]));
+                }
             }
         }
-        _ => JsonValue::object(vec![(
-            "error",
-            JsonValue::String(format!("Unknown MCP method '{method}'")),
-        )]),
+        _ => {
+            return Some(JsonValue::object(vec![
+                ("jsonrpc", JsonValue::String("2.0".into())),
+                ("id", req_id),
+                (
+                    "error",
+                    JsonValue::object(vec![
+                        ("code", JsonValue::Number(-32601.0)),
+                        ("message", JsonValue::String(format!("Unknown MCP method '{method}'"))),
+                    ]),
+                ),
+            ]));
+        }
     };
 
     Some(JsonValue::object(vec![

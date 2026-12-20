@@ -46,8 +46,6 @@ pub fn find_continuity_adapter() -> Option<PathBuf> {
         }
     }
     let candidates = [
-        "/Users/m/.gemini/antigravity/scratch/vzrmcp/apple/PhoneUseKit/.build/release/continuity-adapter",
-        "/Users/m/.gemini/antigravity/scratch/vzrmcp/apple/PhoneUseKit/.build/debug/continuity-adapter",
         "apple/PhoneUseKit/.build/release/continuity-adapter",
         "apple/PhoneUseKit/.build/debug/continuity-adapter",
     ];
@@ -97,10 +95,25 @@ pub fn find_pymobiledevice3() -> Option<PathBuf> {
     None
 }
 
+struct TempPathGuard(PathBuf);
+impl Drop for TempPathGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 struct HidWorker {
+    device_udid: Option<String>,
     child: Child,
     stdin: std::process::ChildStdin,
     stdout: BufReader<ChildStdout>,
+}
+
+impl Drop for HidWorker {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
 }
 
 static HID_WORKER: OnceLock<Mutex<Option<HidWorker>>> = OnceLock::new();
@@ -115,60 +128,99 @@ fn pym3_python(bin: &Path) -> Option<PathBuf> {
 
 /// Sends one JSON-line command to the warm CoreDevice HID worker, spawning it
 /// lazily. Returns Err so callers can fall back to the one-shot CLI path.
-fn run_hid_worker(request: &str) -> Result<(), String> {
+fn run_hid_worker(request: &str, device_udid: Option<&str>) -> Result<(), String> {
     let slot = HID_WORKER.get_or_init(|| Mutex::new(None));
-    let mut guard = slot.lock().unwrap();
+    let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
+    let desired_udid = device_udid.filter(|s| !s.is_empty()).map(str::to_string);
     let mut needs_spawn = guard.is_none();
     if !needs_spawn {
         if let Some(worker) = guard.as_mut() {
-            if let Ok(Some(status)) = worker.child.try_wait() {
-                if status.code().is_some() || status.success() { needs_spawn = true; }
+            if worker.device_udid != desired_udid {
+                needs_spawn = true;
+            } else if matches!(worker.child.try_wait(), Ok(Some(_)) | Err(_)) {
+                needs_spawn = true;
             }
         }
     }
     if needs_spawn {
+        // Dropping the old worker kills and reaps it via HidWorker::drop.
         *guard = None;
         let bin = find_pymobiledevice3().ok_or_else(|| "pymobiledevice3 not found".to_string())?;
         let python = pym3_python(&bin).ok_or_else(|| "pymobiledevice3 python not found".to_string())?;
         let script = env::temp_dir().join(format!("vzrmcp-hid-worker-{}.py", std::process::id()));
         std::fs::write(&script, include_str!("../assets/hid_worker.py"))
             .map_err(|e| format!("Couldn't write the HID worker script: {e}"))?;
-        let mut child = Command::new(&python)
-            .arg(&script)
+        let mut cmd = Command::new(&python);
+        cmd.arg(&script)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::null());
+        if let Some(ref udid) = desired_udid {
+            cmd.env("VZRMCP_DEVICE_UDID", udid);
+        }
+        let mut child = cmd
             .spawn()
             .map_err(|e| format!("Couldn't start the HID worker: {e}"))?;
-        let stdin = child.stdin.take().ok_or_else(|| "HID worker has no stdin".to_string())?;
-        let stdout = child.stdout.take().ok_or_else(|| "HID worker has no stdout".to_string())?;
+        let stdin = match child.stdin.take() {
+            Some(s) => s,
+            None => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("HID worker has no stdin".to_string());
+            }
+        };
+        let stdout = match child.stdout.take() {
+            Some(s) => s,
+            None => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("HID worker has no stdout".to_string());
+            }
+        };
         let mut reader = BufReader::new(stdout);
         let mut ready = String::new();
-        reader.read_line(&mut ready).map_err(|e| format!("HID worker did not start: {e}"))?;
+        if let Err(e) = reader.read_line(&mut ready) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("HID worker did not start: {e}"));
+        }
         if !ready.contains("\"ready\": true") && !ready.contains("\"ready\":true") {
             let _ = child.kill();
+            let _ = child.wait();
             return Err(format!("HID worker did not become ready: {}", ready.trim()));
         }
-        *guard = Some(HidWorker { child, stdin, stdout: reader });
+        *guard = Some(HidWorker {
+            device_udid: desired_udid,
+            child,
+            stdin,
+            stdout: reader,
+        });
     }
-    let response = {
+    let response_result: Result<String, String> = {
         let Some(worker) = guard.as_mut() else { return Err("HID worker missing".into()); };
         if let Err(e) = writeln!(worker.stdin, "{request}").and_then(|_| worker.stdin.flush()) {
-            return Err(format!("HID worker write failed: {e}"));
+            Err(format!("HID worker write failed: {e}"))
+        } else {
+            let mut line = String::new();
+            match worker.stdout.read_line(&mut line) {
+                Ok(0) => Err("HID worker closed".into()),
+                Ok(_) => Ok(line),
+                Err(e) => Err(format!("HID worker read failed: {e}")),
+            }
         }
-        let mut line = String::new();
-        match worker.stdout.read_line(&mut line) {
-            Ok(0) => return Err("HID worker closed".into()),
-            Ok(_) => line,
-            Err(e) => return Err(format!("HID worker read failed: {e}")),
+    };
+    let response = match response_result {
+        Ok(line) => line,
+        Err(err) => {
+            // Clear and reap broken worker so the next call respawns cleanly.
+            *guard = None;
+            return Err(err);
         }
     };
     if response.contains("\"ok\": true") || response.contains("\"ok\":true") {
         Ok(())
     } else {
-        if let Some(mut worker) = guard.take() {
-            let _ = worker.child.kill();
-        }
+        *guard = None;
         Err(format!("HID worker error: {}", response.trim()))
     }
 }
@@ -208,6 +260,7 @@ fn run_pym3_coredevice(
     action: &ActionCommand,
     latest: Option<&ScreenSnapshot>,
     seq: u64,
+    device_udid: Option<&str>,
 ) -> Result<Option<ActionOutcome>, TransportError> {
     if find_pymobiledevice3().is_none() {
         return Ok(None);
@@ -217,7 +270,7 @@ fn run_pym3_coredevice(
         ActionCommand::Tap { target } => {
             let (x, y) = resolve_target_point(target, latest)?;
             let warm = format!("{{\"op\":\"tap\",\"x\":{},\"y\":{},\"hold\":0.05}}", norm_to_unit(x), norm_to_unit(y));
-            if run_hid_worker(&warm).is_err() {
+            if run_hid_worker(&warm, device_udid).is_err() {
                 let args = vec![
                     arg("developer"), arg("core-device"), arg("hid"), arg("tap"),
                     norm_to_unit(x), norm_to_unit(y),
@@ -234,7 +287,7 @@ fn run_pym3_coredevice(
             let (x, y) = resolve_target_point(target, latest)?;
             let hold = format!("{:.2}", (*duration_ms as f64 / 1000.0).clamp(0.05, 5.0));
             let warm = format!("{{\"op\":\"tap\",\"x\":{},\"y\":{},\"hold\":{hold}}}", norm_to_unit(x), norm_to_unit(y));
-            if run_hid_worker(&warm).is_err() {
+            if run_hid_worker(&warm, device_udid).is_err() {
                 let args = vec![
                     arg("developer"), arg("core-device"), arg("hid"), arg("tap"),
                     arg("--hold"), hold.clone(), norm_to_unit(x), norm_to_unit(y),
@@ -253,7 +306,7 @@ fn run_pym3_coredevice(
                 "{{\"op\":\"drag\",\"x1\":{},\"y1\":{},\"x2\":{},\"y2\":{},\"duration\":{secs}}}",
                 norm_to_unit(*from_x), norm_to_unit(*from_y), norm_to_unit(*to_x), norm_to_unit(*to_y)
             );
-            if run_hid_worker(&warm).is_err() {
+            if run_hid_worker(&warm, device_udid).is_err() {
                 let args = vec![
                     arg("developer"), arg("core-device"), arg("hid"), arg("drag"),
                     arg("--duration"), secs, norm_to_unit(*from_x), norm_to_unit(*from_y),
@@ -293,7 +346,7 @@ fn run_pym3_coredevice(
                 phonecore::schema::HardwareButton::Action => return Ok(None),
             };
             let warm = format!("{{\"op\":\"button\",\"name\":\"{name}\"}}");
-            if run_hid_worker(&warm).is_err() {
+            if run_hid_worker(&warm, device_udid).is_err() {
                 let args = vec![
                     arg("developer"), arg("core-device"), arg("hid"), arg("button"),
                     arg(name), arg("press"),
@@ -429,9 +482,23 @@ fn run_adapter_act(
 ) -> Result<ActionOutcome, TransportError> {
     let mut cmd = Command::new(adapter);
     match action {
-        ActionCommand::Tap { target } | ActionCommand::LongPress { target, .. } => {
+        ActionCommand::Tap { target } => {
             let (x, y) = resolve_target_point(target, latest)?;
             cmd.args(["tap", &x.to_string(), &y.to_string(), "--target", target_flag]);
+        }
+        ActionCommand::LongPress { target, duration_ms } => {
+            let (x, y) = resolve_target_point(target, latest)?;
+            let dur = (*duration_ms).clamp(150, 5000);
+            cmd.args([
+                "swipe",
+                &x.to_string(),
+                &y.to_string(),
+                &x.to_string(),
+                &y.to_string(),
+                &dur.to_string(),
+                "--target",
+                target_flag,
+            ]);
         }
         ActionCommand::Swipe {
             from_x,
@@ -526,17 +593,37 @@ impl ContinuityMirrorTransport {
     }
 
     pub fn is_window_visible() -> bool {
-        let Some(adapter) = find_continuity_adapter() else {
-            return false;
-        };
-        let Ok(out) = Command::new(adapter).args(["locate", "--target", "mirror"]).output() else {
-            return false;
-        };
-        let text = String::from_utf8_lossy(&out.stdout);
-        json::parse(text.trim())
-            .ok()
+        const TTL: Duration = Duration::from_secs(3);
+        static CACHE: OnceLock<Mutex<Option<(Instant, bool)>>> = OnceLock::new();
+        static FETCH_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+        let cache = CACHE.get_or_init(|| Mutex::new(None));
+        if let Ok(guard) = cache.lock() {
+            if let Some((ts, visible)) = *guard {
+                if ts.elapsed() < TTL {
+                    return visible;
+                }
+            }
+        }
+        let _fetch = FETCH_LOCK.get_or_init(|| Mutex::new(())).lock().unwrap_or_else(|e| e.into_inner());
+        if let Ok(guard) = cache.lock() {
+            if let Some((ts, visible)) = *guard {
+                if ts.elapsed() < TTL {
+                    return visible;
+                }
+            }
+        }
+        let visible = find_continuity_adapter()
+            .and_then(|adapter| Command::new(adapter).args(["locate", "--target", "mirror"]).output().ok())
+            .and_then(|out| {
+                let text = String::from_utf8_lossy(&out.stdout);
+                json::parse(text.trim()).ok()
+            })
             .and_then(|v| v.get("found").and_then(|f| f.as_bool()))
-            .unwrap_or(false)
+            .unwrap_or(false);
+        if let Ok(mut guard) = cache.lock() {
+            *guard = Some((Instant::now(), visible));
+        }
+        visible
     }
 
     pub fn capture_frame_jpeg(&self) -> Result<Vec<u8>, TransportError> {
@@ -608,6 +695,7 @@ impl DeviceTransport for ContinuityMirrorTransport {
 pub struct SimCtlTransport {
     frame_seq: AtomicU64,
     last_hash: Mutex<Option<TileGridHash>>,
+    selected_id: Mutex<Option<String>>,
 }
 
 impl SimCtlTransport {
@@ -615,16 +703,40 @@ impl SimCtlTransport {
         Self {
             frame_seq: AtomicU64::new(0),
             last_hash: Mutex::new(None),
+            selected_id: Mutex::new(None),
         }
+    }
+
+    pub fn select_device(&self, query: &str) -> Option<DeviceDescriptor> {
+        let q = query.trim();
+        if q.is_empty() {
+            return None;
+        }
+        let found = discover_booted_simulators()
+            .into_iter()
+            .find(|p| p.device_id.eq_ignore_ascii_case(q) || p.name.eq_ignore_ascii_case(q))?;
+        *self.selected_id.lock().unwrap_or_else(|e| e.into_inner()) = Some(found.device_id.clone());
+        Some(found)
+    }
+
+    fn target_udid(&self) -> String {
+        if let Some(id) = self.selected_id.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            if discover_booted_simulators().iter().any(|p| p.device_id == id) {
+                return id;
+            }
+        }
+        "booted".to_string()
     }
 
     pub fn capture_frame_jpeg(&self) -> Result<Vec<u8>, TransportError> {
         let jpg = unique_temp_path("vzrmcp_sim_stream", "jpg");
+        let _guard = TempPathGuard(jpg.clone());
+        let target = self.target_udid();
         let shot = Command::new("xcrun")
             .args([
                 "simctl",
                 "io",
-                "booted",
+                &target,
                 "screenshot",
                 "--type=jpeg",
                 jpg.to_string_lossy().as_ref(),
@@ -632,19 +744,20 @@ impl SimCtlTransport {
             .output()
             .map_err(|e| TransportError::ExecutionFailed(e.to_string()))?;
         if !shot.status.success() {
-            let _ = std::fs::remove_file(&jpg);
             return Err(TransportError::NotConnected("No booted iOS Simulator found.".into()));
         }
-        let bytes = std::fs::read(&jpg)
-            .map_err(|e| TransportError::ExecutionFailed(e.to_string()))?;
-        let _ = std::fs::remove_file(&jpg);
-        Ok(bytes)
+        std::fs::read(&jpg).map_err(|e| TransportError::ExecutionFailed(e.to_string()))
     }
 }
 
 impl DeviceTransport for SimCtlTransport {
     fn descriptor(&self) -> DeviceDescriptor {
         let booted = discover_booted_simulators();
+        if let Some(id) = self.selected_id.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            if let Some(found) = booted.iter().find(|p| p.device_id == id) {
+                return found.clone();
+            }
+        }
         if let Some(first) = booted.into_iter().next() {
             return first;
         }
@@ -674,8 +787,10 @@ impl DeviceTransport for SimCtlTransport {
             TransportError::NotConnected("continuity-adapter helper required for Vision OCR".into())
         })?;
         let tmp = unique_temp_path("vzrmcp_sim_frame", "png");
+        let _guard = TempPathGuard(tmp.clone());
+        let target = self.target_udid();
         let shot = Command::new("xcrun")
-            .args(["simctl", "io", "booted", "screenshot", tmp.to_string_lossy().as_ref()])
+            .args(["simctl", "io", &target, "screenshot", tmp.to_string_lossy().as_ref()])
             .output()
             .map_err(|e| TransportError::ExecutionFailed(format!("simctl screenshot failed: {e}")))?;
         if !shot.status.success() {
@@ -688,7 +803,6 @@ impl DeviceTransport for SimCtlTransport {
             .args(["ocr-file", tmp.to_string_lossy().as_ref(), "--with-image"])
             .output()
             .map_err(|e| TransportError::ExecutionFailed(e.to_string()))?;
-        let _ = std::fs::remove_file(&tmp);
         let raw = String::from_utf8_lossy(&ocr.stdout);
         let seq = self.frame_seq.fetch_add(1, Ordering::SeqCst) + 1;
         parse_adapter_snapshot(raw.trim(), "ios-simulator", "simctl", seq, &self.last_hash)
@@ -700,9 +814,10 @@ impl DeviceTransport for SimCtlTransport {
         latest: Option<&ScreenSnapshot>,
     ) -> Result<ActionOutcome, TransportError> {
         let seq = self.frame_seq.load(Ordering::SeqCst);
+        let target = self.target_udid();
         if let ActionCommand::OpenUrl { url } = action {
             let out = Command::new("xcrun")
-                .args(["simctl", "openurl", "booted", url])
+                .args(["simctl", "openurl", &target, url])
                 .output()
                 .map_err(|e| TransportError::ExecutionFailed(e.to_string()))?;
             if !out.status.success() {
@@ -718,7 +833,7 @@ impl DeviceTransport for SimCtlTransport {
         }
         if let ActionCommand::LaunchApp { bundle_id } = action {
             let out = Command::new("xcrun")
-                .args(["simctl", "launch", "booted", bundle_id])
+                .args(["simctl", "launch", &target, bundle_id])
                 .output()
                 .map_err(|e| TransportError::ExecutionFailed(e.to_string()))?;
             if !out.status.success() {
@@ -782,17 +897,37 @@ impl CoreDeviceTransport {
     }
 
     pub fn is_devicehub_visible() -> bool {
-        let Some(adapter) = find_continuity_adapter() else {
-            return false;
-        };
-        let Ok(out) = Command::new(adapter).args(["locate", "--target", "devicehub"]).output() else {
-            return false;
-        };
-        let text = String::from_utf8_lossy(&out.stdout);
-        json::parse(text.trim())
-            .ok()
+        const TTL: Duration = Duration::from_secs(3);
+        static CACHE: OnceLock<Mutex<Option<(Instant, bool)>>> = OnceLock::new();
+        static FETCH_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+        let cache = CACHE.get_or_init(|| Mutex::new(None));
+        if let Ok(guard) = cache.lock() {
+            if let Some((ts, visible)) = *guard {
+                if ts.elapsed() < TTL {
+                    return visible;
+                }
+            }
+        }
+        let _fetch = FETCH_LOCK.get_or_init(|| Mutex::new(())).lock().unwrap_or_else(|e| e.into_inner());
+        if let Ok(guard) = cache.lock() {
+            if let Some((ts, visible)) = *guard {
+                if ts.elapsed() < TTL {
+                    return visible;
+                }
+            }
+        }
+        let visible = find_continuity_adapter()
+            .and_then(|adapter| Command::new(adapter).args(["locate", "--target", "devicehub"]).output().ok())
+            .and_then(|out| {
+                let text = String::from_utf8_lossy(&out.stdout);
+                json::parse(text.trim()).ok()
+            })
             .and_then(|v| v.get("found").and_then(|f| f.as_bool()))
-            .unwrap_or(false)
+            .unwrap_or(false);
+        if let Ok(mut guard) = cache.lock() {
+            *guard = Some((Instant::now(), visible));
+        }
+        visible
     }
 
     pub fn capture_frame_jpeg(&self) -> Result<Vec<u8>, TransportError> {
@@ -804,6 +939,8 @@ impl CoreDeviceTransport {
         }
         let png = unique_temp_path("vzrmcp_cd_stream", "png");
         let jpg = unique_temp_path("vzrmcp_cd_stream", "jpg");
+        let _png_guard = TempPathGuard(png.clone());
+        let _jpg_guard = TempPathGuard(jpg.clone());
         let shot = Command::new("xcrun")
             .args([
                 "devicectl",
@@ -818,7 +955,6 @@ impl CoreDeviceTransport {
             .output()
             .map_err(|e| TransportError::ExecutionFailed(format!("devicectl screenshot failed: {e}")))?;
         if !shot.status.success() {
-            let _ = std::fs::remove_file(&png);
             let err = String::from_utf8_lossy(&shot.stderr).trim().to_string();
             return Err(TransportError::ExecutionFailed(format!(
                 "CoreDevice screenshot failed on '{}': {err}",
@@ -840,15 +976,10 @@ impl CoreDeviceTransport {
                 jpg.to_string_lossy().as_ref(),
             ])
             .output();
-        let _ = std::fs::remove_file(&png);
         if !matches!(conv, Ok(ref o) if o.status.success()) {
-            let _ = std::fs::remove_file(&jpg);
             return Err(TransportError::ExecutionFailed("sips JPEG conversion failed".into()));
         }
-        let bytes = std::fs::read(&jpg)
-            .map_err(|e| TransportError::ExecutionFailed(e.to_string()))?;
-        let _ = std::fs::remove_file(&jpg);
-        Ok(bytes)
+        std::fs::read(&jpg).map_err(|e| TransportError::ExecutionFailed(e.to_string()))
     }
 }
 
@@ -893,6 +1024,7 @@ impl DeviceTransport for CoreDeviceTransport {
             TransportError::NotConnected("continuity-adapter helper required for Vision OCR".into())
         })?;
         let tmp = unique_temp_path("vzrmcp_coredevice_frame", "png");
+        let _tmp_guard = TempPathGuard(tmp.clone());
         let shot = Command::new("xcrun")
             .args([
                 "devicectl",
@@ -919,7 +1051,6 @@ impl DeviceTransport for CoreDeviceTransport {
             .args(["ocr-file", tmp.to_string_lossy().as_ref(), "--with-image"])
             .output()
             .map_err(|e| TransportError::ExecutionFailed(e.to_string()))?;
-        let _ = std::fs::remove_file(&tmp);
         let raw = String::from_utf8_lossy(&ocr.stdout);
         let seq = self.frame_seq.fetch_add(1, Ordering::SeqCst) + 1;
         let mut snap = parse_adapter_snapshot(
@@ -940,6 +1071,11 @@ impl DeviceTransport for CoreDeviceTransport {
         latest: Option<&ScreenSnapshot>,
     ) -> Result<ActionOutcome, TransportError> {
         let desc = self.descriptor();
+        if !desc.connected {
+            return Err(TransportError::NotConnected(
+                "No paired physical iPhone reachable via CoreDevice.".into(),
+            ));
+        }
         let seq = self.frame_seq.load(Ordering::SeqCst);
         if let ActionCommand::OpenUrl { url } = action {
             let out = Command::new("xcrun")
@@ -993,7 +1129,7 @@ impl DeviceTransport for CoreDeviceTransport {
         }
         // Prefer pymobiledevice3 CoreDevice HID (works headlessly over Xcode's tunnel,
         // no Screen Recording / Accessibility permission and no DeviceHub window).
-        match run_pym3_coredevice(action, latest, seq) {
+        match run_pym3_coredevice(action, latest, seq, Some(desc.device_id.as_str())) {
             Ok(Some(outcome)) => return Ok(outcome),
             Ok(None) => {}
             Err(e) => {
@@ -1240,7 +1376,25 @@ fn simulator_cache() -> &'static Mutex<Option<(Instant, Vec<DeviceDescriptor>)>>
     CACHE.get_or_init(|| Mutex::new(None))
 }
 
+fn coredevice_fetch_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
+
+fn simulator_fetch_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
+
 pub fn discover_coredevice_phones() -> Vec<DeviceDescriptor> {
+    if let Ok(guard) = coredevice_cache().lock() {
+        if let Some((ts, ref cached)) = *guard {
+            if ts.elapsed() < DISCOVERY_CACHE_TTL {
+                return cached.clone();
+            }
+        }
+    }
+    let _fetch = coredevice_fetch_lock().lock().unwrap_or_else(|e| e.into_inner());
     if let Ok(guard) = coredevice_cache().lock() {
         if let Some((ts, ref cached)) = *guard {
             if ts.elapsed() < DISCOVERY_CACHE_TTL {
@@ -1253,19 +1407,26 @@ pub fn discover_coredevice_phones() -> Vec<DeviceDescriptor> {
         .args(["devicectl", "list", "devices", "--json-output", "-"])
         .output();
 
-    let Ok(out) = status else { return vec![]; };
+    let cache_empty = || {
+        if let Ok(mut guard) = coredevice_cache().lock() {
+            *guard = Some((Instant::now(), vec![]));
+        }
+        vec![]
+    };
+
+    let Ok(out) = status else { return cache_empty(); };
     if !out.status.success() {
-        return vec![];
+        return cache_empty();
     }
     let raw = String::from_utf8_lossy(&out.stdout);
 
-    let Ok(parsed) = json::parse(&raw) else { return vec![]; };
+    let Ok(parsed) = json::parse(&raw) else { return cache_empty(); };
     let Some(devices) = parsed
         .get("result")
         .and_then(|r| r.get("devices"))
         .and_then(|d| d.as_array())
     else {
-        return vec![];
+        return cache_empty();
     };
 
     let mut found: Vec<(String, DeviceDescriptor)> = Vec::new();
@@ -1372,19 +1533,33 @@ pub fn discover_booted_simulators() -> Vec<DeviceDescriptor> {
             }
         }
     }
+    let _fetch = simulator_fetch_lock().lock().unwrap_or_else(|e| e.into_inner());
+    if let Ok(guard) = simulator_cache().lock() {
+        if let Some((ts, ref cached)) = *guard {
+            if ts.elapsed() < DISCOVERY_CACHE_TTL {
+                return cached.clone();
+            }
+        }
+    }
+    let cache_empty = || {
+        if let Ok(mut guard) = simulator_cache().lock() {
+            *guard = Some((Instant::now(), vec![]));
+        }
+        vec![]
+    };
     let Ok(out) = Command::new("xcrun")
         .args(["simctl", "list", "devices", "booted", "-j"])
         .output()
     else {
-        return vec![];
+        return cache_empty();
     };
     if !out.status.success() {
-        return vec![];
+        return cache_empty();
     }
-    let Ok(text) = String::from_utf8(out.stdout) else { return vec![]; };
-    let Ok(parsed) = json::parse(&text) else { return vec![]; };
+    let Ok(text) = String::from_utf8(out.stdout) else { return cache_empty(); };
+    let Ok(parsed) = json::parse(&text) else { return cache_empty(); };
     let Some(runtimes) = parsed.get("devices").and_then(|d| d.as_object()) else {
-        return vec![];
+        return cache_empty();
     };
 
     let mut found = Vec::new();

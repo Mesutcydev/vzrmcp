@@ -14,9 +14,12 @@ that created the browser, so the sync API is safe. Every action answers JSON:
 
 import json
 import os
+import queue
 import sys
+import threading
+from urllib.parse import parse_qs, urlparse
 
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 try:
     from playwright.sync_api import sync_playwright
@@ -42,7 +45,67 @@ class Browser:
         self.browser = None
         self.context = None
         self.page = None
-        self.start()
+        self._state_lock = threading.Lock()
+        self._cached_state = {"ok": True, "url": "about:blank", "title": "", "ready": False, "busy": False}
+        self._jobs = queue.Queue()
+        self._ready_evt = threading.Event()
+        self._init_error = None
+        self._worker = threading.Thread(target=self._worker_loop, daemon=True)
+        self._worker.start()
+        self._ready_evt.wait(timeout=30.0)
+        if self._init_error is not None:
+            raise self._init_error
+
+    def _update_cached_state(self, ready=None, busy=None, url=None, title=None):
+        with self._state_lock:
+            if ready is not None:
+                self._cached_state["ready"] = ready
+            if busy is not None:
+                self._cached_state["busy"] = busy
+            if url is not None:
+                self._cached_state["url"] = url
+            if title is not None:
+                self._cached_state["title"] = title
+
+    def cached_health(self):
+        with self._state_lock:
+            snap = dict(self._cached_state)
+        return {
+            "ok": True,
+            "browser": "chromium",
+            "ready": snap.get("ready", False),
+            "busy": snap.get("busy", False),
+            "url": snap.get("url", ""),
+            "title": snap.get("title", ""),
+            "detail": "",
+        }
+
+    def _worker_loop(self):
+        try:
+            self.start()
+        except Exception as exc:
+            self._init_error = exc
+        finally:
+            self._ready_evt.set()
+        while True:
+            fn, done_evt, box = self._jobs.get()
+            self._update_cached_state(busy=True)
+            try:
+                box["value"] = self._run_on_worker(fn)
+            except Exception as exc:
+                box["error"] = exc
+            finally:
+                self._update_cached_state(busy=False)
+                done_evt.set()
+
+    def submit(self, fn):
+        done_evt = threading.Event()
+        box = {}
+        self._jobs.put((fn, done_evt, box))
+        done_evt.wait()
+        if "error" in box:
+            raise box["error"]
+        return box["value"]
 
     def start(self):
         self.stop()
@@ -65,8 +128,10 @@ class Browser:
             self.page.goto("about:blank")
         except Exception:
             pass
+        self._update_cached_state(ready=True, url="about:blank", title="")
 
     def stop(self):
+        self._update_cached_state(ready=False)
         try:
             if self.browser is not None:
                 self.browser.close()
@@ -91,16 +156,19 @@ class Browser:
     def state(self, detail=""):
         url = ""
         title = ""
+        is_alive = False
         try:
+            is_alive = self.alive()
             url = self.page.url if self.page else ""
             if url and url != "about:blank":
                 title = self.page.title()
         except Exception:
             pass
+        self._update_cached_state(ready=is_alive, url=url, title=title)
         return {"ok": True, "url": url, "title": title, "detail": detail}
 
-    def run(self, fn):
-        """Run one action, relaunching the browser once if it crashed or closed."""
+    def _run_on_worker(self, fn):
+        """Run one action on the Playwright worker thread, relaunching once if crashed."""
         if not self.alive():
             self.start()
         try:
@@ -111,6 +179,9 @@ class Browser:
                 self.start()
                 return fn()
             raise
+
+    def run(self, fn):
+        return self.submit(fn)
 
     # ---- actions ---------------------------------------------------------
 
@@ -254,7 +325,10 @@ class Browser:
             pass
         return self.state("Pressed " + key)
 
-    def screenshot(self):
+    def screenshot(self, fmt="png", quality=72):
+        if fmt in ("jpeg", "jpg"):
+            q = max(30, min(95, int(quality)))
+            return self.page.screenshot(type="jpeg", quality=q)
         return self.page.screenshot(type="png")
 
 
@@ -288,26 +362,34 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def send_png(self, data):
+    def send_image(self, data, content_type="image/png"):
         self.send_response(200)
-        self.send_header("Content-Type", "image/png")
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
 
     def do_GET(self):
-        path = self.path.split("?")[0]
+        parsed = urlparse(self.path)
+        path = parsed.path
+        params = parse_qs(parsed.query)
         try:
             if path == "/health":
-                state = BR.state("")
-                payload = {"ok": True, "browser": "chromium", "ready": BR.alive()}
-                payload.update(state)
-                self.send_json(payload)
+                self.send_json(BR.cached_health())
             elif path == "/screenshot":
-                data = BR.run(BR.screenshot)
-                self.send_png(data)
+                fmt = (params.get("format", ["png"])[0] or "png").lower()
+                try:
+                    quality = int(params.get("quality", ["72"])[0])
+                except Exception:
+                    quality = 72
+                if fmt in ("jpeg", "jpg"):
+                    data = BR.run(lambda: BR.screenshot("jpeg", quality))
+                    self.send_image(data, "image/jpeg")
+                else:
+                    data = BR.run(lambda: BR.screenshot("png", quality))
+                    self.send_image(data, "image/png")
             elif path == "/state":
-                self.send_json(BR.state(""))
+                self.send_json(BR.cached_health())
             else:
                 self.send_json({"ok": False, "error": "unknown path"}, 404)
         except Exception as exc:
@@ -332,6 +414,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    server = HTTPServer(("0.0.0.0", PORT), Handler)
+    server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
+    server.daemon_threads = True
     print("vzrmcp browser bridge listening on :%d" % PORT, flush=True)
     server.serve_forever()

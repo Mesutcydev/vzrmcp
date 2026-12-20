@@ -272,5 +272,46 @@ mod tests {
         assert_eq!(latest_v, 2);
         assert_eq!(latest_snap.frame_seq, 2);
         assert!(slot.latest_if_newer(v2).is_none());
+        slot.clear();
+        assert!(slot.latest().is_none());
+    }
+
+    #[test]
+    fn json_parses_large_base64_string_in_linear_time() {
+        let big = "A".repeat(256 * 1024);
+        let raw = format!(r#"{{"screenshot_b64":"{big}","label":"İstanbul ✓"}}"#);
+        let t0 = std::time::Instant::now();
+        let parsed = json::parse(&raw).expect("large json parses");
+        assert!(t0.elapsed() < std::time::Duration::from_secs(1), "O(N^2) regression detected");
+        assert_eq!(
+            parsed.get("screenshot_b64").and_then(|v| v.as_str()).map(|s| s.len()),
+            Some(256 * 1024)
+        );
+        assert_eq!(parsed.get("label").and_then(|v| v.as_str()), Some("İstanbul ✓"));
+    }
+
+    #[test]
+    fn premature_retry_does_not_destroy_pending_approval_ticket() {
+        let mut fw = PolicyFirewall::new(PolicyConfig::default());
+        let snap = sample_snapshot(10);
+        let pay = ActionCommand::Tap {
+            target: ActionTarget::Ref("e3".into()),
+        };
+        let tid = match fw.evaluate(&pay, Some(&snap), None) {
+            PolicyVerdict::RequireApproval { ticket_id, .. } => ticket_id,
+            other => panic!("expected approval, got {other:?}"),
+        };
+        // Retrying before human approval must deny WITHOUT deleting the ticket.
+        assert!(matches!(
+            fw.evaluate(&pay, Some(&snap), Some(&tid)),
+            PolicyVerdict::Deny { .. }
+        ));
+        assert_eq!(fw.list_pending_tickets().len(), 1);
+        // Human approves afterwards -> action now succeeds.
+        assert!(fw.decide_ticket(&tid, true).is_some());
+        assert!(matches!(
+            fw.evaluate(&pay, Some(&snap), Some(&tid)),
+            PolicyVerdict::Allow { .. }
+        ));
     }
 }

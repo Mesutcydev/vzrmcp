@@ -1,4 +1,4 @@
-//! vzrmcp host daemon (`phoned` v0.2.0).
+//! vzrmcp host daemon (`phoned` v0.9.0).
 //!
 //! Commands:
 //!   phoned serve [--host 127.0.0.1] [--port 7740] [--token <secret>] [--transport auto|mirror|simctl|coredevice|demo]
@@ -32,10 +32,11 @@ fn main() {
     let cmd = args.first().map(|s| s.as_str()).unwrap_or("help");
 
     let initial_transport = parse_transport_flag(&args);
-    let controller = Arc::new(DaemonController::new(initial_transport));
 
     match cmd {
         "serve" => {
+            let controller = Arc::new(DaemonController::new_deferred(initial_transport));
+            controller.start_background_services(initial_transport.is_none());
             let mut host = "127.0.0.1".to_string();
             let mut port = 7740u16;
             let mut token = env::var("VZRMCP_AUTH").ok().filter(|s| !s.trim().is_empty());
@@ -65,16 +66,19 @@ fn main() {
             }
         }
         "mcp" => {
+            let controller = Arc::new(DaemonController::new(initial_transport));
             if let Err(e) = mcp::run_mcp_stdio(controller) {
                 eprintln!("MCP server error: {e}");
                 std::process::exit(1);
             }
         }
         "devices" => {
+            let controller = Arc::new(DaemonController::new(initial_transport));
             println!("{}", controller.devices_json().to_json_string());
         }
         "doctor" => {
-            println!("vzrmcp Host Doctor (v0.2.0)");
+            let controller = Arc::new(DaemonController::new(initial_transport));
+            println!("vzrmcp Host Doctor (v0.9.0)");
             println!("  Active transport   : {}", controller.active_kind().as_str());
             println!("  Continuity adapter : {}", transports::find_continuity_adapter().map(|p| p.display().to_string()).unwrap_or_else(|| "not found".into()));
             println!("  iPhone Mirroring   : {}", if transports::ContinuityMirrorTransport::is_window_visible() { "visible (LIVE)" } else { "not open" });
@@ -84,7 +88,7 @@ fn main() {
             println!("  PII Redactor       : active (OTP, Luhn cards, API secrets, emails, secure fields)");
         }
         _ => {
-            println!("vzrmcp Host Daemon (phoned v0.2.0)");
+            println!("vzrmcp Host Daemon (phoned v0.9.0)");
             println!("Usage:");
             println!("  phoned serve [--host 127.0.0.1] [--port 7740] [--token <secret>] [--transport auto|mirror|simctl|coredevice|demo]");
             println!("  phoned mcp [--transport auto|mirror|simctl|coredevice|demo]");
@@ -324,5 +328,25 @@ mod tests {
             &json::parse(r#"{"action":"open","url":"mesut.uk"}"#).unwrap(),
         );
         assert_eq!(r5.get("executed").and_then(|v| v.as_bool()), Some(true));
+
+        // Turkish uppercase non-ASCII app aliases resolve properly.
+        let r6 = ctrl.call_tool(
+            "phone_act",
+            &json::parse(r#"{"action":"launch_app","app":"FOTOĞRAFLAR"}"#).unwrap(),
+        );
+        let msg6 = r6.get("outcome").and_then(|v| v.get("message")).and_then(|v| v.as_str()).unwrap_or("");
+        assert!(msg6.contains("com.apple.mobileslideshow"), "unexpected msg6: {msg6}");
+    }
+
+    #[test]
+    fn select_transport_clears_stale_frame_and_emits_event() {
+        let ctrl = DaemonController::new(Some(ActiveTransportKind::VirtualDemo));
+        let seq_before = ctrl.event_bus().current_seq();
+        let _ = ctrl.observe().expect("observe ok");
+        let sw = ctrl.select_transport("virtual_demo");
+        assert_eq!(sw.get("ok").and_then(|v| v.as_bool()), Some(true));
+        assert!(ctrl.event_bus().current_seq() > seq_before);
+        // After switching transport, screen_is_secure must be false until a new observation runs.
+        assert!(!ctrl.screen_is_secure());
     }
 }

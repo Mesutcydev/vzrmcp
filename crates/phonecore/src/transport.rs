@@ -158,18 +158,28 @@ impl FrameSlot {
     }
 
     pub fn publish(&self, snapshot: ScreenSnapshot) -> u64 {
-        let mut guard = self.inner.lock().unwrap();
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let next_version = guard.as_ref().map(|(v, _)| v + 1).unwrap_or(1);
         *guard = Some((next_version, snapshot));
         next_version
     }
 
+    pub fn clear(&self) {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = None;
+    }
+
     pub fn latest(&self) -> Option<(u64, ScreenSnapshot)> {
-        self.inner.lock().unwrap().clone()
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    pub fn with_latest<R>(&self, f: impl FnOnce(Option<&ScreenSnapshot>) -> R) -> R {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        f(guard.as_ref().map(|(_, snap)| snap))
     }
 
     pub fn latest_if_newer(&self, seen_version: u64) -> Option<(u64, ScreenSnapshot)> {
-        let guard = self.inner.lock().unwrap();
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         match guard.as_ref() {
             Some((v, snap)) if *v > seen_version => Some((*v, snap.clone())),
             _ => None,

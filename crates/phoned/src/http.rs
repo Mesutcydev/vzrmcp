@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -15,6 +16,25 @@ use phonecore::json::{self, JsonValue};
 use crate::mcp::{handle_mcp_jsonrpc, parse_action_command, ActiveTransportKind, DaemonController, PreviewMeta, PreviewOutcome};
 
 const WEB_CONSOLE_HTML: &str = include_str!("../../../apps/web-console/index.html");
+const MAX_CONCURRENT_CONNS: usize = 64;
+const MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
+
+struct ConnPermit(Arc<AtomicUsize>);
+impl Drop for ConnPermit {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+fn is_loopback_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_loopback(),
+        IpAddr::V6(v6) => {
+            v6.is_loopback()
+                || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
+        }
+    }
+}
 
 pub fn serve_http(
     host: &str,
@@ -25,6 +45,7 @@ pub fn serve_http(
     let addr = format!("{host}:{port}");
     let listener = TcpListener::bind(&addr)?;
     let token = Arc::new(auth_token);
+    let active_conns = Arc::new(AtomicUsize::new(0));
     eprintln!("vzrmcp daemon listening on http://{addr}");
     eprintln!("  Web Console  : http://{addr}/");
     eprintln!("  Streamable MCP: http://{addr}/mcp");
@@ -34,10 +55,23 @@ pub fn serve_http(
     }
 
     for stream in listener.incoming() {
-        let Ok(stream) = stream else { continue };
+        let Ok(mut stream) = stream else { continue };
+        let prev = active_conns.fetch_add(1, Ordering::AcqRel);
+        if prev >= MAX_CONCURRENT_CONNS {
+            active_conns.fetch_sub(1, Ordering::AcqRel);
+            let _ = write_json(
+                &mut stream,
+                "503 Service Unavailable",
+                &JsonValue::object(vec![("error", JsonValue::String("Too many concurrent connections.".into()))]),
+                None,
+            );
+            continue;
+        }
+        let permit = ConnPermit(Arc::clone(&active_conns));
         let ctrl = Arc::clone(&controller);
         let tok = Arc::clone(&token);
-        thread::spawn(move || {
+        let _ = thread::Builder::new().name("http-conn".into()).spawn(move || {
+            let _permit = permit;
             let _ = handle_connection(stream, ctrl, tok);
         });
     }
@@ -67,7 +101,7 @@ fn rate_allow(peer: Option<IpAddr>, class: &str, rate: f64, burst: f64) -> bool 
     let map = LIMITER.get_or_init(|| Mutex::new(BTreeMap::new()));
     let ip = peer.map(|p| p.to_string()).unwrap_or_else(|| "unknown".to_string());
     let now = Instant::now();
-    let mut guard = map.lock().unwrap();
+    let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
     if guard.len() > 2048 {
         guard.retain(|_, bucket| now.duration_since(bucket.updated) < Duration::from_secs(30));
     }
@@ -90,10 +124,20 @@ fn handle_connection(
     ctrl: Arc<DaemonController>,
     auth_token: Arc<Option<String>>,
 ) -> std::io::Result<()> {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(15)));
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut request_line = String::new();
     if reader.read_line(&mut request_line)? == 0 {
         return Ok(());
+    }
+    if request_line.len() > 8192 {
+        return write_json(
+            &mut stream,
+            "414 URI Too Long",
+            &JsonValue::object(vec![("error", JsonValue::String("Request line too long".into()))]),
+            None,
+        );
     }
     let parts: Vec<&str> = request_line.split_whitespace().collect();
     if parts.len() < 2 {
@@ -107,16 +151,35 @@ fn handle_connection(
     let mut content_length = 0usize;
     let mut auth_header: Option<String> = None;
     let mut if_none_match: Option<String> = None;
+    let mut header_count = 0usize;
     loop {
         let mut line = String::new();
-        reader.read_line(&mut line)?;
-        if line == "\r\n" || line == "\n" || line.is_empty() {
+        let n = reader.read_line(&mut line)?;
+        if n == 0 || line == "\r\n" || line == "\n" {
             break;
+        }
+        header_count += 1;
+        if header_count > 64 || line.len() > 8192 {
+            return write_json(
+                &mut stream,
+                "431 Request Header Fields Too Large",
+                &JsonValue::object(vec![("error", JsonValue::String("Headers too large".into()))]),
+                None,
+            );
         }
         if let Some((k, v)) = line.split_once(':') {
             let key = k.trim();
             if key.eq_ignore_ascii_case("content-length") {
-                content_length = v.trim().parse::<usize>().unwrap_or(0).min(2 * 1024 * 1024);
+                let parsed = v.trim().parse::<usize>().unwrap_or(0);
+                if parsed > MAX_BODY_BYTES {
+                    return write_json(
+                        &mut stream,
+                        "413 Payload Too Large",
+                        &JsonValue::object(vec![("error", JsonValue::String("Request body exceeds 2 MiB limit".into()))]),
+                        None,
+                    );
+                }
+                content_length = parsed;
             } else if key.eq_ignore_ascii_case("authorization") {
                 auth_header = Some(v.trim().to_string());
             } else if key.eq_ignore_ascii_case("if-none-match") {
@@ -132,7 +195,7 @@ fn handle_connection(
     let body_str = String::from_utf8_lossy(&body);
 
     let peer = stream.peer_addr().ok().map(|a| a.ip());
-    let loopback = peer.map(|ip| ip.is_loopback()).unwrap_or(false);
+    let loopback = peer.map(is_loopback_ip).unwrap_or(false);
 
     // Bearer token:
     // - always for /mcp and /api/v1/vezir/envelope (as before);
@@ -261,6 +324,7 @@ fn handle_connection(
                 ),
             }
         }
+        ("GET", "/api/v1/events") => serve_sse_events(&mut stream, &ctrl),
         ("GET", "/api/v1/stream.mjpeg") => serve_mjpeg_stream(&mut stream, &ctrl, loopback),
         ("POST", "/api/v1/observe") => match ctrl.observe() {
             Ok(mut snap) => {
@@ -423,6 +487,40 @@ fn handle_connection(
     }
 }
 
+/// Push Server-Sent Events stream for UI clients. Sleeps on a Condvar with zero
+/// CPU until VM state, approvals, devices, or screen revision change.
+fn serve_sse_events(stream: &mut TcpStream, ctrl: &DaemonController) -> std::io::Result<()> {
+    let _ = stream.set_nodelay(true);
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+    let header = "HTTP/1.1 200 OK\r\n\
+Content-Type: text/event-stream; charset=utf-8\r\n\
+Cache-Control: no-store, no-cache\r\n\
+Connection: close\r\n\r\n";
+    stream.write_all(header.as_bytes())?;
+    let mut last_seq = ctrl.event_bus().current_seq();
+    let init = format!("event: ready\ndata: {{\"seq\":{last_seq},\"topic\":\"ready\"}}\n\n");
+    stream.write_all(init.as_bytes())?;
+    stream.flush()?;
+
+    loop {
+        match ctrl.event_bus().wait_next(last_seq, Duration::from_secs(20)) {
+            Some((seq, topic)) => {
+                last_seq = seq;
+                let msg = format!("event: {topic}\ndata: {{\"seq\":{seq},\"topic\":\"{topic}\"}}\n\n");
+                if stream.write_all(msg.as_bytes()).is_err() || stream.flush().is_err() {
+                    break;
+                }
+            }
+            None => {
+                if stream.write_all(b": keepalive\n\n").is_err() || stream.flush().is_err() {
+                    break;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn serve_mjpeg_stream(stream: &mut TcpStream, ctrl: &DaemonController, loopback: bool) -> std::io::Result<()> {
     // A remote viewer never receives pictures of a screen with a secure field.
     if !loopback && ctrl.screen_is_secure() {
@@ -433,10 +531,30 @@ fn serve_mjpeg_stream(stream: &mut TcpStream, ctrl: &DaemonController, loopback:
             None,
         );
     }
-    // Verify at least one frame can be captured before sending 200 OK multipart headers.
-    let first_frame = match ctrl.capture_frame_jpeg() {
-        Ok(bytes) => bytes,
-        Err(e) => {
+    // Verify at least one frame can be captured via the shared single-flight cache
+    // before sending 200 OK multipart headers.
+    let (first_frame, mut last_etag) = match ctrl.preview_frame(None, None) {
+        PreviewOutcome::Frame { bytes, meta } => (bytes, meta.etag),
+        PreviewOutcome::NotModified(meta) => match ctrl.capture_frame_jpeg() {
+            Ok(bytes) => (bytes, meta.etag),
+            Err(e) => {
+                return write_json(
+                    stream,
+                    "503 Service Unavailable",
+                    &JsonValue::object(vec![("error", JsonValue::String(e))]),
+                    None,
+                );
+            }
+        },
+        PreviewOutcome::DeviceMismatch(active) => {
+            return write_json(
+                stream,
+                "409 Conflict",
+                &JsonValue::object(vec![("error", JsonValue::String(format!("Active device changed ({active})")))]),
+                None,
+            );
+        }
+        PreviewOutcome::Unavailable(e) => {
             return write_json(
                 stream,
                 "503 Service Unavailable",
@@ -447,6 +565,7 @@ fn serve_mjpeg_stream(stream: &mut TcpStream, ctrl: &DaemonController, loopback:
     };
 
     let _ = stream.set_nodelay(true);
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
     let header = "HTTP/1.1 200 OK\r\n\
 Content-Type: multipart/x-mixed-replace; boundary=vzrmcpframe\r\n\
 Cache-Control: no-store, no-cache, must-revalidate\r\n\
@@ -468,31 +587,47 @@ Connection: close\r\n\r\n";
     write_frame(stream, &first_frame)?;
 
     let mut consecutive_errors = 0u8;
+    let mut unchanged_streak = 0u8;
     loop {
-        let pace_ms = match ctrl.active_kind() {
-            ActiveTransportKind::ContinuityMirror => 50,
-            ActiveTransportKind::SimCtl => 70,
-            ActiveTransportKind::CoreDevice => 80,
+        let base_pace_ms = match ctrl.active_kind() {
+            ActiveTransportKind::ContinuityMirror => 110,
+            ActiveTransportKind::SimCtl => 140,
+            ActiveTransportKind::CoreDevice => 180,
             ActiveTransportKind::VirtualDemo => break,
         };
-        thread::sleep(std::time::Duration::from_millis(pace_ms));
+        // Adaptive backoff when screen pixels aren't changing: saves substantial CPU/battery.
+        let pace_ms = if unchanged_streak >= 6 {
+            (base_pace_ms * 3).min(500)
+        } else if unchanged_streak >= 2 {
+            (base_pace_ms * 2).min(350)
+        } else {
+            base_pace_ms
+        };
+        thread::sleep(Duration::from_millis(pace_ms));
         if !loopback && ctrl.screen_is_secure() {
             break;
         }
 
-        match ctrl.capture_frame_jpeg() {
-            Ok(jpeg) => {
+        match ctrl.preview_frame(Some(&last_etag), None) {
+            PreviewOutcome::Frame { bytes, meta } => {
                 consecutive_errors = 0;
-                if write_frame(stream, &jpeg).is_err() {
+                unchanged_streak = 0;
+                last_etag = meta.etag;
+                if write_frame(stream, &bytes).is_err() {
                     break;
                 }
             }
-            Err(_) => {
+            PreviewOutcome::NotModified(_) => {
+                consecutive_errors = 0;
+                unchanged_streak = unchanged_streak.saturating_add(1);
+            }
+            PreviewOutcome::DeviceMismatch(_) => break,
+            PreviewOutcome::Unavailable(_) => {
                 consecutive_errors += 1;
                 if consecutive_errors >= 5 {
                     break;
                 }
-                thread::sleep(std::time::Duration::from_millis(500));
+                thread::sleep(Duration::from_millis(500));
             }
         }
     }

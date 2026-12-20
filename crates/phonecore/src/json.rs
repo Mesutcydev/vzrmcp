@@ -231,6 +231,22 @@ impl<'a> Parser<'a> {
         self.pos += 1;
         let mut out = String::new();
         while self.pos < self.bytes.len() {
+            let chunk_start = self.pos;
+            while self.pos < self.bytes.len() {
+                let b = self.bytes[self.pos];
+                if b == b'"' || b == b'\\' || b < 0x20 {
+                    break;
+                }
+                self.pos += 1;
+            }
+            if self.pos > chunk_start {
+                let slice = std::str::from_utf8(&self.bytes[chunk_start..self.pos])
+                    .map_err(|_| self.err("invalid UTF-8"))?;
+                out.push_str(slice);
+            }
+            if self.pos >= self.bytes.len() {
+                break;
+            }
             let b = self.bytes[self.pos];
             if b == b'"' {
                 self.pos += 1;
@@ -273,14 +289,8 @@ impl<'a> Parser<'a> {
                     }
                     _ => return Err(self.err("invalid escape sequence")),
                 }
-            } else if b < 0x20 {
-                return Err(self.err("unescaped control character in string"));
             } else {
-                let rest = std::str::from_utf8(&self.bytes[self.pos..])
-                    .map_err(|_| self.err("invalid UTF-8"))?;
-                let ch = rest.chars().next().ok_or_else(|| self.err("unexpected EOF"))?;
-                out.push(ch);
-                self.pos += ch.len_utf8();
+                return Err(self.err("unescaped control character in string"));
             }
         }
         Err(self.err("unterminated string"))
