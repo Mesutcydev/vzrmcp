@@ -78,7 +78,8 @@ struct ActivityView: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
 
-            Divider()
+            DotRule(color: VZ.Palette.hairlineStrong)
+                .padding(.horizontal, 16)
 
             if mode == .events {
                 if filteredEvents.isEmpty {
@@ -91,8 +92,10 @@ struct ActivityView: View {
                 } else {
                     List(filteredEvents) { ev in
                         ActivityEventRow(event: ev)
+                            .listRowBackground(Color.clear)
                     }
-                    .listStyle(.inset(alternatesRowBackgrounds: true))
+                    .scrollContentBackground(.hidden)
+                    .listStyle(.inset)
                 }
             } else {
                 if filteredLogs.isEmpty {
@@ -103,17 +106,27 @@ struct ActivityView: View {
                     )
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
-                    List(filteredLogs.reversed()) { entry in
-                        LogEntryRow(entry: entry)
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 4) {
+                            ForEach(filteredLogs.reversed()) { entry in
+                                LogEntryRow(entry: entry)
+                            }
+                        }
+                        .padding(VZ.Space.md)
                     }
-                    .listStyle(.inset(alternatesRowBackgrounds: true))
+                    .background(VZ.Palette.lcdBg, in: RoundedRectangle(cornerRadius: VZ.Radius.card, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: VZ.Radius.card, style: .continuous)
+                            .strokeBorder(VZ.Palette.lcdRim, lineWidth: 0.75)
+                    )
+                    .padding(VZ.Space.lg)
                 }
             }
         }
         .searchable(text: $query, placement: .toolbar, prompt: mode == .events ? "Filter events" : "Filter logs")
         .background(VZ.Palette.ground)
         .navigationTitle("Activity")
-        .navigationSubtitle(mode == .events ? "\(filteredEvents.count) events" : "\(filteredLogs.count) lines")
+        .navigationSubtitle(mode == .events ? "\(String(filteredEvents.count)) events" : "\(String(filteredLogs.count)) lines")
     }
 }
 
@@ -122,25 +135,23 @@ private struct ActivityEventRow: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Image(systemName: event.symbol)
-                .foregroundStyle(event.kind.status.tint)
-                .frame(width: 18)
+            DotLED(color: event.kind.status.tint, lit: true, size: 6)
+                .frame(width: 12)
 
             VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
+                HStack(spacing: 8) {
                     Text(event.title)
                         .font(.callout.weight(.medium))
-                    Text(event.kind.label)
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(event.kind.status.tint)
+                        .foregroundStyle(VZ.Palette.ink)
+                    FieldPrint(text: event.kind.label, color: event.kind.status.tint, size: 9)
                         .padding(.horizontal, 6)
-                        .padding(.vertical, 1)
+                        .padding(.vertical, 2)
                         .background(event.kind.status.tint.opacity(0.12), in: Capsule())
                 }
                 if let detail = event.detail, !detail.isEmpty {
                     Text(detail)
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(VZ.Palette.inkSecondary)
                         .textSelection(.enabled)
                 }
             }
@@ -148,10 +159,10 @@ private struct ActivityEventRow: View {
             Spacer(minLength: 8)
 
             Text(event.date, format: .dateTime.hour().minute().second())
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.tertiary)
+                .font(VZ.Font.monoSmall)
+                .foregroundStyle(VZ.Palette.inkTertiary)
         }
-        .padding(.vertical, 2)
+        .padding(.vertical, 3)
     }
 }
 
@@ -161,11 +172,12 @@ private struct LogEntryRow: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
             Text(entry.date, format: .dateTime.hour().minute().second())
-                .font(.system(.caption, design: .monospaced))
-                .foregroundStyle(.tertiary)
+                .font(VZ.Font.monoSmall)
+                .foregroundStyle(VZ.Palette.lcdDim)
                 .frame(width: 66, alignment: .leading)
-            Text(entry.message)
-                .font(.system(.caption, design: .monospaced))
+            Text(verbatim: entry.message)
+                .font(VZ.Font.monoSmall)
+                .foregroundStyle(VZ.Palette.lcdInk)
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }

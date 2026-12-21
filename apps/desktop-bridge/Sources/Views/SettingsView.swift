@@ -53,7 +53,7 @@ struct SettingsView: View {
                 }
 
                 LabeledContent("MCP Endpoint") {
-                    Text(controller.mcpURLString)
+                    Text(verbatim: controller.mcpURLString)
                         .font(.system(.caption, design: .monospaced))
                         .foregroundStyle(.secondary)
                         .textSelection(.enabled)
@@ -90,7 +90,9 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 480, height: 420)
+        .scrollContentBackground(.hidden)
+        .background(VZ.Palette.ground)
+        .frame(width: 500, height: 510)
         .onAppear { portText = String(controller.port) }
         .alert("Rotate Bearer Token?", isPresented: $confirmRotate) {
             Button("Rotate", role: .destructive) { controller.rotateToken() }

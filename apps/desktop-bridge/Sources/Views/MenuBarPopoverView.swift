@@ -20,7 +20,7 @@ struct MenuBarPopoverView: View {
                         .font(.headline)
                     HStack(spacing: 5) {
                         DotLED(color: controller.isRunning ? VZ.Palette.ledGreen : VZ.Palette.ledOff, lit: controller.isRunning, size: 5)
-                        Text(verbatim: controller.isRunning ? "LISTENING :\(String(controller.port))" : "STANDBY")
+                        Text(verbatim: controller.isRunning ? ":\(String(controller.port)) · \(String(controller.toolPacks.totalEnabledTools)) TOOLS" : "STANDBY")
                             .font(VZ.Font.silkscreen)
                             .foregroundStyle(VZ.Palette.inkSecondary)
                     }
@@ -44,7 +44,7 @@ struct MenuBarPopoverView: View {
                         Image(systemName: "hand.raised.fill")
                             .foregroundStyle(.orange)
                         VStack(alignment: .leading, spacing: 1) {
-                            Text("\(approvals.pending.count) Approval Waiting")
+                            Text(verbatim: approvals.pending.count == 1 ? "1 Approval Waiting" : "\(String(approvals.pending.count)) Approvals Waiting")
                                 .font(.callout.weight(.semibold))
                             Text(approvals.pending.first?.cleanReason ?? "Review in vzrmcp")
                                 .font(.caption)
@@ -166,10 +166,7 @@ struct MenuBarPopoverView: View {
 
                 Spacer()
 
-                Button("Settings…", systemImage: "gearshape", action: onOpenSettings)
-                    .labelStyle(.iconOnly)
-                    .buttonStyle(.borderless)
-                    .help("Settings (⌘,)")
+                VZIconButton(title: "Settings (⌘,)", symbol: "gearshape", action: onOpenSettings)
 
                 Button("Quit", action: onQuit)
                     .buttonStyle(.bordered)

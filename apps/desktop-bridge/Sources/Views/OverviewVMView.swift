@@ -48,94 +48,100 @@ struct OverviewVMView: View {
 
     var body: some View {
         let vm = vmStore.vm
-        VStack(spacing: 0) {
-        VMBrowserViewport(
-            controller: controller,
-            vmStore: vmStore,
-            typedText: $typedText,
-            onRequestControl: { showControlAlert = true }
-        )
-        .padding([.horizontal, .top], VZ.Space.xl)
-        .frame(maxHeight: 420)
-        Form {
+        VZPage {
+            VMBrowserViewport(
+                controller: controller,
+                vmStore: vmStore,
+                typedText: $typedText,
+                onRequestControl: { showControlAlert = true }
+            )
+            .frame(maxHeight: 380)
+
             if !vmStore.containerAvailable {
-                Section {
-                    VZBanner(
-                        status: .caution,
-                        title: "Apple container CLI is not installed",
-                        message: "Run brew install container to enable the Linux VM."
-                    ) {
-                        Button("Copy Command") { controller.copy("brew install container", label: "Install command") }
-                            .buttonStyle(.bordered)
-                        Button("Re-check") { Task { await controller.refreshLinuxVM() } }
-                            .buttonStyle(.borderedProminent)
-                    }
-                    .listRowInsets(EdgeInsets())
-                    .listRowBackground(Color.clear)
+                VZBanner(
+                    status: .caution,
+                    title: "Apple container CLI is not installed",
+                    message: "Run brew install container to enable the Linux VM."
+                ) {
+                    Button("Copy Command") { controller.copy("brew install container", label: "Install command") }
+                        .buttonStyle(.bordered)
+                    Button("Re-check") { Task { await controller.refreshLinuxVM() } }
+                        .buttonStyle(.borderedProminent)
                 }
             }
 
-            Section("Machine") {
-                LabeledContent("Status") { StatusBadge(text: vm.stateLabel, status: vm.status) }
-                if vm.isRunning {
-                    LabeledContent("Page") {
-                        Text(verbatim: vm.pageLabel).lineLimit(1).truncationMode(.middle)
-                    }
-                    if !vm.browserURL.isEmpty && vm.browserURL != "about:blank" {
-                        LabeledContent("Address") {
-                            Text(verbatim: vm.browserURL)
-                                .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+            DotCard(
+                "Machine",
+                trailing: { StatusBadge(text: vm.stateLabel, status: vm.status) }
+            ) {
+                VStack(alignment: .leading, spacing: VZ.Space.sm) {
+                    if vm.isRunning {
+                        VZKeyValue(key: "Page", value: vm.pageLabel)
+                        if !vm.browserURL.isEmpty && vm.browserURL != "about:blank" {
+                            VZKeyValue(key: "Address", value: vm.browserURL)
                         }
+                    } else if !vm.detail.isEmpty {
+                        Text(vm.detail)
+                            .font(VZ.Font.secondary)
+                            .foregroundStyle(vm.state == "error" ? VZ.Palette.beacon : VZ.Palette.inkSecondary)
                     }
-                } else if !vm.detail.isEmpty {
-                    Text(vm.detail).foregroundStyle(vm.state == "error" ? Color.red : .secondary)
-                }
-                LabeledContent("System") { Text(verbatim: vm.os) }
-                LabeledContent("Resources") { Text(verbatim: "\(vm.cpus) CPUs · \(vmStore.memoryLabel) RAM") }
-                LabeledContent("Workspace") {
-                    Button(vm.workspacePath, systemImage: "folder") { controller.revealLinuxVMWorkspace() }
-                        .buttonStyle(.link)
-                        .disabled(vm.workspaceHost.isEmpty)
-                }
-                if vm.isBuilding && !vm.buildLogTail.isEmpty {
-                    DisclosureGroup("Build Log") {
-                        Text(vm.buildLogTail)
-                            .font(VZ.Font.monoSmall)
-                            .foregroundStyle(.secondary)
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                    VZKeyValue(key: "System", value: vm.os)
+                    VZKeyValue(key: "Resources", value: "\(String(vm.cpus)) CPUs · \(vmStore.memoryLabel) RAM")
+                    HStack {
+                        FieldPrint(text: "Workspace")
+                        Spacer()
+                        Button(vm.workspacePath, systemImage: "folder") { controller.revealLinuxVMWorkspace() }
+                            .buttonStyle(.link)
+                            .disabled(vm.workspaceHost.isEmpty)
+                    }
+                    if vm.isBuilding && !vm.buildLogTail.isEmpty {
+                        DotRule(color: VZ.Palette.hairline)
+                        DisclosureGroup("Build Log") {
+                            VZCodeBlock(text: vm.buildLogTail)
+                        }
                     }
                 }
             }
 
             if !vmStore.otherVMs.isEmpty {
-                Section("Other Virtual Machines") {
-                    ForEach(vmStore.otherVMs) { other in
-                        ContainerVMRow(
-                            vm: other,
-                            isBusy: other.isBusy || vmStore.toggleInFlight == other.id,
-                            anyToggleInFlight: vmStore.toggleInFlight != nil,
-                            onToggle: { Task { await controller.toggleContainerVM(other) } }
-                        )
+                DotCard("Other Virtual Machines") {
+                    VStack(spacing: 0) {
+                        ForEach(Array(vmStore.otherVMs.enumerated()), id: \.element.id) { index, other in
+                            if index > 0 {
+                                DotRule(color: VZ.Palette.hairline)
+                                    .padding(.vertical, VZ.Space.xs)
+                            }
+                            ContainerVMRow(
+                                vm: other,
+                                isBusy: other.isBusy || vmStore.toggleInFlight == other.id,
+                                anyToggleInFlight: vmStore.toggleInFlight != nil,
+                                onToggle: { Task { await controller.toggleContainerVM(other) } }
+                            )
+                        }
                     }
                 }
             }
 
-            Section("Recent Commands") {
+            DotCard("Recent Commands") {
                 if vm.history.isEmpty {
                     Text(vm.isRunning
                          ? "Nothing yet. Ask an agent to open a page or run a command in the VM."
                          : "Commands and browser steps run in the VM will appear here.")
-                        .foregroundStyle(.secondary)
+                        .font(VZ.Font.secondary)
+                        .foregroundStyle(VZ.Palette.inkSecondary)
                 } else {
-                    ForEach(vm.history) { VMCommandRow(command: $0) }
+                    VStack(spacing: 0) {
+                        ForEach(Array(vm.history.enumerated()), id: \.element.id) { index, cmd in
+                            if index > 0 {
+                                DotRule(color: VZ.Palette.hairline)
+                                    .padding(.vertical, VZ.Space.xs)
+                            }
+                            VMCommandRow(command: cmd)
+                        }
+                    }
                 }
             }
         }
-        .formStyle(.grouped)
-        .scrollContentBackground(.hidden)
-        }
-        .background(VZ.Palette.ground)
         .navigationTitle("Linux VM")
         .navigationSubtitle(vm.isRunning ? vm.pageLabel : vm.stateLabel)
         .toolbar {
@@ -367,7 +373,7 @@ private struct VMControlCountdownBadge: View {
         HStack(spacing: 8) {
             TimelineView(.periodic(from: .now, by: 1)) { ctx in
                 let remaining = max(0, Int(until.timeIntervalSince(ctx.date).rounded(.up)))
-                Label("Control Active · \(remaining)s", systemImage: "hand.tap.fill")
+                Label(title: { Text(verbatim: "Control Active · \(String(remaining))s") }, icon: { Image(systemName: "hand.tap.fill") })
                     .font(.caption.weight(.semibold))
                     .monospacedDigit()
             }
@@ -395,34 +401,16 @@ private struct VMInputBar: View {
                 .controlSize(.small)
                 .onSubmit(submit)
 
-            Button("Send", systemImage: "arrow.up.circle.fill", action: submit)
-                .labelStyle(.iconOnly)
-                .buttonStyle(.borderless)
+            VZIconButton(title: "Send typed text", symbol: "arrow.up.circle.fill", action: submit)
                 .disabled(typedText.isEmpty)
-                .help("Send typed text")
 
             Divider().frame(height: 16)
 
-            Button("Enter", systemImage: "return") { onSendKey("Enter") }
-                .labelStyle(.iconOnly)
-                .buttonStyle(.borderless)
-                .help("Send Enter")
-            Button("Backspace", systemImage: "delete.left") { onSendKey("Backspace") }
-                .labelStyle(.iconOnly)
-                .buttonStyle(.borderless)
-                .help("Send Backspace")
-            Button("Escape", systemImage: "escape") { onSendKey("Escape") }
-                .labelStyle(.iconOnly)
-                .buttonStyle(.borderless)
-                .help("Send Escape")
-            Button("Back", systemImage: "chevron.left", action: onBack)
-                .labelStyle(.iconOnly)
-                .buttonStyle(.borderless)
-                .help("Browser Back")
-            Button("Reload", systemImage: "arrow.clockwise", action: onReload)
-                .labelStyle(.iconOnly)
-                .buttonStyle(.borderless)
-                .help("Reload Page")
+            VZIconButton(title: "Send Enter", symbol: "return") { onSendKey("Enter") }
+            VZIconButton(title: "Send Backspace", symbol: "delete.left") { onSendKey("Backspace") }
+            VZIconButton(title: "Send Escape", symbol: "escape") { onSendKey("Escape") }
+            VZIconButton(title: "Browser Back", symbol: "chevron.left", action: onBack)
+            VZIconButton(title: "Reload Page", symbol: "arrow.clockwise", action: onReload)
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7)

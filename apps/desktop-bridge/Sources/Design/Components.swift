@@ -8,10 +8,10 @@ struct VZPage<Content: View>: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: VZ.Space.lg) {
+            VStack(alignment: .leading, spacing: 14) {
                 content
             }
-            .padding(VZ.Space.xl)
+            .padding(VZ.Space.lg)
             .frame(maxWidth: VZ.Layout.pageWidth, alignment: .leading)
             .frame(maxWidth: .infinity)
         }
@@ -254,17 +254,27 @@ struct VZKeyValue: View {
     }
 }
 
-/// Small icon-only button with mandatory accessibility label.
+/// Small icon-only button with comfortable 26×26pt hit target, hover fill, and accessibility label.
 struct VZIconButton: View {
     let title: String
     let symbol: String
     let action: () -> Void
 
+    @State private var isHovered = false
+
     var body: some View {
-        Button(title, systemImage: symbol, action: action)
-            .labelStyle(.iconOnly)
-            .buttonStyle(.borderless)
-            .foregroundStyle(VZ.Palette.inkSecondary)
-            .help(title)
+        let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(isHovered ? VZ.Palette.ink : VZ.Palette.inkSecondary)
+                .frame(width: 26, height: 26)
+                .background(shape.fill(isHovered ? VZ.Palette.hairline : Color.clear))
+                .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .help(title)
+        .accessibilityLabel(title)
     }
 }

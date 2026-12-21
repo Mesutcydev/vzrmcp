@@ -17,7 +17,7 @@ struct ToolsView: View {
         VZPage {
             // 1. Dark LCD Hardware Readout
             DotLCDPanel {
-                VStack(alignment: .leading, spacing: VZ.Space.lg) {
+                VStack(alignment: .leading, spacing: VZ.Space.md) {
                     HStack(alignment: .center, spacing: VZ.Space.md) {
                         DotLogoTile(size: 42)
                         VStack(alignment: .leading, spacing: 3) {
@@ -183,6 +183,8 @@ private struct ToolPackRow: View {
     let pack: ToolPackInfo
     let onToggle: (Bool) -> Void
 
+    @State private var isHovered = false
+
     var body: some View {
         HStack(alignment: .top, spacing: VZ.Space.md) {
             DotPackGlyph(packID: pack.id, enabled: pack.enabled, size: 32)
@@ -220,5 +222,12 @@ private struct ToolPackRow: View {
                 .tint(VZ.Palette.beacon)
                 .padding(.top, 4)
         }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 4)
+        .background(
+            RoundedRectangle(cornerRadius: VZ.Radius.control, style: .continuous)
+                .fill(isHovered ? VZ.Palette.inset.opacity(0.6) : Color.clear)
+        )
+        .onHover { isHovered = $0 }
     }
 }

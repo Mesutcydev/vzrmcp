@@ -11,87 +11,109 @@ struct ApprovalsView: View {
     }
 
     var body: some View {
-        Form {
-            Section {
+        VZPage {
+            DotCard(
+                "Waiting for You",
+                subtitle: approvals.pending.isEmpty ? "0 pending" : "\(String(approvals.pending.count)) waiting"
+            ) {
                 if !controller.isRunning {
-                    ContentUnavailableView(
-                        "Bridge Is Off",
-                        systemImage: "power",
-                        description: Text("Start the bridge to receive approval requests from agents.")
-                    )
+                    HStack(spacing: VZ.Space.md) {
+                        DotLED(color: VZ.Palette.ledOff, lit: false, size: 7)
+                        Text("Start the bridge to receive approval requests from agents.")
+                            .foregroundStyle(VZ.Palette.inkSecondary)
+                        Spacer()
+                        Button("Start Bridge") { controller.start() }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                    }
                 } else if approvals.pending.isEmpty {
-                    ContentUnavailableView(
-                        "Nothing Waiting",
-                        systemImage: "checkmark.shield",
-                        description: Text("Risky agent actions pause here until you approve them.")
-                    )
+                    HStack(spacing: VZ.Space.md) {
+                        DotLED(color: VZ.Palette.ledGreen, lit: true, size: 7)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Nothing Waiting")
+                                .font(VZ.Font.cardTitle)
+                                .foregroundStyle(VZ.Palette.ink)
+                            Text("Risky agent actions (Mac file writes, Apple Shortcuts, payments, deletions) pause here until you approve them.")
+                                .font(VZ.Font.secondary)
+                                .foregroundStyle(VZ.Palette.inkSecondary)
+                        }
+                    }
                 } else {
-                    ForEach(Array(approvals.pending.enumerated()), id: \.element.id) { index, ticket in
-                        ApprovalRow(
-                            ticket: ticket,
-                            currentFrameSeq: currentFrameSeq,
-                            isPrimary: index == 0,
-                            onApprove: { Task { await controller.decideApproval(ticketID: ticket.id, approve: true) } },
-                            onReject: { Task { await controller.decideApproval(ticketID: ticket.id, approve: false) } }
-                        )
+                    VStack(spacing: 0) {
+                        ForEach(Array(approvals.pending.enumerated()), id: \.element.id) { index, ticket in
+                            if index > 0 {
+                                DotRule(color: VZ.Palette.hairlineStrong)
+                                    .padding(.vertical, VZ.Space.md)
+                            }
+                            ApprovalRow(
+                                ticket: ticket,
+                                currentFrameSeq: currentFrameSeq,
+                                isPrimary: index == 0,
+                                onApprove: { Task { await controller.decideApproval(ticketID: ticket.id, approve: true) } },
+                                onReject: { Task { await controller.decideApproval(ticketID: ticket.id, approve: false) } }
+                            )
+                        }
                     }
                 }
-            } header: {
-                Text("Waiting for You")
             }
 
-            Section("How Risk Is Handled") {
-                ForEach(RiskLevel.allCases, id: \.self) { tier in
-                    Label {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(tier.title)
-                            Text(tier.summary)
-                                .font(VZ.Font.caption)
-                                .foregroundStyle(.secondary)
+            DotCard("How Risk Is Handled") {
+                VStack(spacing: 0) {
+                    ForEach(Array(RiskLevel.allCases.enumerated()), id: \.element) { index, tier in
+                        if index > 0 {
+                            DotRule(color: VZ.Palette.hairline)
+                                .padding(.vertical, VZ.Space.sm)
                         }
-                    } icon: {
-                        Image(systemName: tier.status.symbol)
-                            .foregroundStyle(tier.status.tint)
+                        HStack(alignment: .top, spacing: VZ.Space.md) {
+                            DotLED(color: tier.status.tint, lit: true, size: 7)
+                                .padding(.top, 5)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(tier.title)
+                                    .font(VZ.Font.body.weight(.semibold))
+                                    .foregroundStyle(VZ.Palette.ink)
+                                Text(tier.summary)
+                                    .font(VZ.Font.caption)
+                                    .foregroundStyle(VZ.Palette.inkSecondary)
+                            }
+                            Spacer()
+                        }
                     }
                 }
             }
 
             if !policyEvents.isEmpty {
-                Section("Recent Decisions") {
-                    ForEach(policyEvents) { ev in
-                        LabeledContent {
-                            Text(ev.date, format: .dateTime.hour().minute().second())
-                                .monospacedDigit()
-                        } label: {
-                            Label {
+                DotCard("Recent Decisions") {
+                    VStack(spacing: 0) {
+                        ForEach(Array(policyEvents.enumerated()), id: \.element.id) { index, ev in
+                            if index > 0 {
+                                DotRule(color: VZ.Palette.hairline)
+                                    .padding(.vertical, VZ.Space.sm)
+                            }
+                            HStack(alignment: .firstTextBaseline, spacing: VZ.Space.md) {
+                                DotLED(color: tint(for: ev.outcome), lit: true, size: 6)
                                 VStack(alignment: .leading, spacing: 1) {
                                     Text(ev.title)
+                                        .font(VZ.Font.body.weight(.medium))
+                                        .foregroundStyle(VZ.Palette.ink)
                                     if let d = ev.detail, !d.isEmpty {
-                                        Text(d).font(VZ.Font.caption).foregroundStyle(.secondary).lineLimit(1)
+                                        Text(d)
+                                            .font(VZ.Font.caption)
+                                            .foregroundStyle(VZ.Palette.inkSecondary)
+                                            .lineLimit(1)
                                     }
                                 }
-                            } icon: {
-                                Image(systemName: icon(for: ev.outcome)).foregroundStyle(tint(for: ev.outcome))
+                                Spacer()
+                                Text(ev.date, format: .dateTime.hour().minute().second())
+                                    .font(VZ.Font.monoSmall)
+                                    .foregroundStyle(VZ.Palette.inkTertiary)
                             }
                         }
                     }
                 }
             }
         }
-        .formStyle(.grouped)
-        .scrollContentBackground(.hidden)
-        .background(VZ.Palette.ground)
         .navigationTitle("Approvals")
-        .navigationSubtitle(approvals.pending.isEmpty ? "Nothing waiting" : "\(approvals.pending.count) waiting")
-    }
-
-    private func icon(for o: DecisionOutcome) -> String {
-        switch o {
-        case .approved: return "checkmark.circle.fill"
-        case .rejected: return "xmark.circle.fill"
-        case .paused: return "hand.raised.fill"
-        case .none: return "exclamationmark.triangle.fill"
-        }
+        .navigationSubtitle(approvals.pending.isEmpty ? "Nothing waiting" : "\(String(approvals.pending.count)) waiting")
     }
 
     private func tint(for o: DecisionOutcome) -> Color {
@@ -99,7 +121,7 @@ struct ApprovalsView: View {
         case .approved: return VZStatus.success.tint
         case .rejected: return VZStatus.danger.tint
         case .paused: return VZStatus.caution.tint
-        case .none: return .secondary
+        case .none: return VZ.Palette.inkTertiary
         }
     }
 }
@@ -122,24 +144,32 @@ private struct ApprovalRow: View {
                 Spacer()
                 Text(verbatim: ticket.shortID)
                     .font(VZ.Font.monoSmall)
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(VZ.Palette.inkTertiary)
             }
-            Text(ticket.cleanReason).font(VZ.Font.cardTitle)
-            Text(ticket.risk.summary).font(VZ.Font.secondary).foregroundStyle(.secondary)
+            Text(ticket.cleanReason)
+                .font(VZ.Font.cardTitle)
+                .foregroundStyle(VZ.Palette.ink)
+            Text(ticket.risk.summary)
+                .font(VZ.Font.secondary)
+                .foregroundStyle(VZ.Palette.inkSecondary)
             if frameChanged {
-                Label("The screen changed since this was requested.", systemImage: "exclamationmark.triangle.fill")
-                    .font(VZ.Font.caption)
-                    .foregroundStyle(VZStatus.caution.tint)
+                HStack(spacing: 6) {
+                    DotLED(color: VZStatus.caution.tint, lit: true, size: 6)
+                    Text("The screen changed since this was requested.")
+                        .font(VZ.Font.caption)
+                        .foregroundStyle(VZStatus.caution.tint)
+                }
             }
             HStack {
                 Spacer()
                 Button("Reject", role: .destructive, action: onReject)
+                    .buttonStyle(.bordered)
                     .keyboardShortcut(isPrimary ? KeyboardShortcut(.delete, modifiers: .command) : nil)
                 Button(ticket.risk.approveButtonTitle, action: onApprove)
                     .buttonStyle(.borderedProminent)
+                    .tint(ticket.risk == .high ? VZ.Palette.beacon : VZ.Palette.ledGreen)
                     .keyboardShortcut(isPrimary ? KeyboardShortcut(.return, modifiers: .command) : nil)
             }
         }
-        .padding(.vertical, VZ.Space.xs)
     }
 }

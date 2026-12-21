@@ -237,23 +237,11 @@ private struct PhoneInspector: View {
                         .foregroundStyle(.secondary)
                 } else {
                     ForEach(controller.devices) { dev in
-                        let selected = controller.activeDevice?.id == dev.id
-                        Button {
-                            Task { await controller.selectDevice(dev) }
-                        } label: {
-                            Label {
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text(dev.name)
-                                    Text(verbatim: "\(dev.transportLabel) · \(dev.connected ? "Connected" : "Offline")")
-                                        .font(VZ.Font.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                            } icon: {
-                                Image(systemName: selected ? "checkmark.circle.fill" : dev.symbol)
-                                    .foregroundStyle(selected ? Color.accentColor : .secondary)
-                            }
-                        }
-                        .buttonStyle(.plain)
+                        InspectorDeviceRow(
+                            device: dev,
+                            isSelected: controller.activeDevice?.id == dev.id,
+                            onSelect: { Task { await controller.selectDevice(dev) } }
+                        )
                     }
                 }
             }
@@ -262,11 +250,51 @@ private struct PhoneInspector: View {
                 if stream.isStreaming && stream.measuredFPS > 0 {
                     VZKeyValue(key: "Frame rate", value: String(format: "%.0f fps", stream.measuredFPS))
                 }
-                VZKeyValue(key: "Text found", value: "\(controller.observedNodes.count)")
-                VZKeyValue(key: "Secrets hidden", value: "\(controller.redactionCount)")
+                VZKeyValue(key: "Text found", value: String(controller.observedNodes.count))
+                VZKeyValue(key: "Secrets hidden", value: String(controller.redactionCount))
             }
         }
         .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
+        .background(VZ.Palette.ground)
+    }
+}
+
+private struct InspectorDeviceRow: View {
+    let device: DiscoveredDevice
+    let isSelected: Bool
+    let onSelect: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+        Button(action: onSelect) {
+            HStack(spacing: 8) {
+                Image(systemName: isSelected ? "checkmark.circle.fill" : device.symbol)
+                    .foregroundStyle(isSelected ? VZ.Palette.beacon : VZ.Palette.inkSecondary)
+                    .frame(width: 18)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(device.name)
+                        .foregroundStyle(VZ.Palette.ink)
+                        .lineLimit(1)
+                    HStack(spacing: 5) {
+                        DotLED(color: device.connected ? VZ.Palette.ledGreen : VZ.Palette.ledOff, lit: device.connected, size: 5)
+                        Text(verbatim: "\(device.transportLabel) · \(device.connected ? "Connected" : "Offline")")
+                            .font(VZ.Font.caption)
+                            .foregroundStyle(VZ.Palette.inkSecondary)
+                    }
+                }
+                Spacer()
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 5)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(shape.fill(isHovered ? VZ.Palette.hairline : Color.clear))
+            .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
     }
 }
 

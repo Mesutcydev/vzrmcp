@@ -56,19 +56,11 @@ struct WindowVisibilityObserver: NSViewRepresentable {
 struct MainWindowView: View {
     let controller: BridgeController
 
-    private var selectionBinding: Binding<SidebarSection?> {
-        Binding(
-            get: { controller.selectedSection },
-            set: { next in
-                if let next { controller.onSectionChanged(next) }
-            }
-        )
-    }
-
     var body: some View {
         NavigationSplitView {
             SidebarListView(
-                selection: selectionBinding,
+                selectedSection: controller.selectedSection,
+                onSelect: { controller.onSectionChanged($0) },
                 enabledToolCount: controller.toolPacks.totalEnabledTools,
                 packStates: controller.toolPacks.packs.map(\.enabled),
                 appVersion: controller.appVersion,
@@ -144,7 +136,8 @@ struct MainWindowView: View {
 // MARK: - Sidebar
 
 private struct SidebarListView: View {
-    @Binding var selection: SidebarSection?
+    let selectedSection: SidebarSection
+    let onSelect: (SidebarSection) -> Void
     let enabledToolCount: Int
     let packStates: [Bool]
     let appVersion: String
@@ -154,25 +147,9 @@ private struct SidebarListView: View {
     let port: Int
 
     var body: some View {
-        List(selection: $selection) {
-            Section("Workspace") {
-                sidebarRow(.tools)
-                    .badge(enabledToolCount > 0 ? String(enabledToolCount) : "")
-                sidebarRow(.overview)
-                    .badge(vmRunning ? "On" : "")
-                sidebarRow(.phone)
-                sidebarRow(.approvals)
-                    .badge(pendingApprovalCount)
-            }
-
-            Section("Bridge") {
-                sidebarRow(.connect)
-                sidebarRow(.activity)
-            }
-        }
-        .listStyle(.sidebar)
-        .safeAreaInset(edge: .top) {
-            VStack(spacing: 0) {
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: VZ.Space.md) {
+                // Brand header sits naturally below macOS titlebar / traffic lights / sidebar toggle.
                 HStack(spacing: VZ.Space.sm) {
                     DotLogoTile(size: 26)
                     VStack(alignment: .leading, spacing: 1) {
@@ -183,16 +160,79 @@ private struct SidebarListView: View {
                     }
                     Spacer()
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 10)
+                .padding(.horizontal, 6)
+                .padding(.top, 6)
+
                 DotRule(color: VZ.Palette.hairlineStrong)
-                    .padding(.horizontal, 12)
+                    .padding(.horizontal, 4)
+
+                VStack(alignment: .leading, spacing: 3) {
+                    FieldPrint(text: "Workspace", color: VZ.Palette.inkTertiary, size: 9.5)
+                        .padding(.horizontal, 8)
+                        .padding(.bottom, 2)
+
+                    SidebarNavButton(
+                        section: .tools,
+                        isSelected: selectedSection == .tools,
+                        badgeText: enabledToolCount > 0 ? String(enabledToolCount) : nil,
+                        badgeColor: VZ.Palette.inkSecondary,
+                        onSelect: { onSelect(.tools) }
+                    )
+                    SidebarNavButton(
+                        section: .overview,
+                        isSelected: selectedSection == .overview,
+                        badgeText: vmRunning ? "ON" : nil,
+                        badgeColor: VZ.Palette.ledGreen,
+                        onSelect: { onSelect(.overview) }
+                    )
+                    SidebarNavButton(
+                        section: .phone,
+                        isSelected: selectedSection == .phone,
+                        badgeText: nil,
+                        badgeColor: VZ.Palette.inkSecondary,
+                        onSelect: { onSelect(.phone) }
+                    )
+                    SidebarNavButton(
+                        section: .approvals,
+                        isSelected: selectedSection == .approvals,
+                        badgeText: pendingApprovalCount > 0 ? String(pendingApprovalCount) : nil,
+                        badgeColor: VZ.Palette.ledAmber,
+                        onSelect: { onSelect(.approvals) }
+                    )
+                }
+
+                VStack(alignment: .leading, spacing: 3) {
+                    FieldPrint(text: "Bridge", color: VZ.Palette.inkTertiary, size: 9.5)
+                        .padding(.horizontal, 8)
+                        .padding(.bottom, 2)
+
+                    SidebarNavButton(
+                        section: .connect,
+                        isSelected: selectedSection == .connect,
+                        badgeText: nil,
+                        badgeColor: VZ.Palette.inkSecondary,
+                        onSelect: { onSelect(.connect) }
+                    )
+                    SidebarNavButton(
+                        section: .activity,
+                        isSelected: selectedSection == .activity,
+                        badgeText: nil,
+                        badgeColor: VZ.Palette.inkSecondary,
+                        onSelect: { onSelect(.activity) }
+                    )
+                }
             }
-        }
-        .safeAreaInset(edge: .bottom) {
-            VStack(spacing: 0) {
-                DotRule(color: VZ.Palette.hairlineStrong)
-                    .padding(.horizontal, 12)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+
+            Spacer(minLength: 8)
+
+            DotRule(color: VZ.Palette.hairlineStrong)
+                .padding(.horizontal, 12)
+
+            Button {
+                onSelect(.connect)
+            } label: {
                 HStack(spacing: 7) {
                     DotLED(
                         color: isBridgeRunning ? VZ.Palette.ledGreen : VZ.Palette.ledOff,
@@ -213,17 +253,83 @@ private struct SidebarListView: View {
                             )
                         }
                     }
-                    .help("Active tool packs")
                 }
                 .padding(.horizontal, 14)
-                .padding(.vertical, 10)
+                .padding(.vertical, 11)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .help("Open Connect & Pairing")
         }
+        .background(VZ.Palette.card)
     }
+}
 
-    private func sidebarRow(_ section: SidebarSection) -> some View {
-        Label(section.title, systemImage: section.symbol)
-            .tag(section)
+private struct SidebarNavButton: View {
+    let section: SidebarSection
+    let isSelected: Bool
+    let badgeText: String?
+    let badgeColor: Color
+    let onSelect: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: VZ.Radius.control, style: .continuous)
+        Button(action: onSelect) {
+            HStack(spacing: 9) {
+                if isSelected {
+                    DotLED(color: VZ.Palette.beacon, lit: true, size: 5)
+                        .frame(width: 6)
+                } else {
+                    Color.clear.frame(width: 6, height: 6)
+                }
+
+                Image(systemName: section.symbol)
+                    .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
+                    .foregroundStyle(isSelected ? VZ.Palette.ink : VZ.Palette.inkSecondary)
+                    .frame(width: 18)
+
+                Text(section.title)
+                    .font(.callout.weight(isSelected ? .semibold : .regular))
+                    .foregroundStyle(isSelected ? VZ.Palette.ink : VZ.Palette.inkSecondary)
+                    .lineLimit(1)
+
+                Spacer(minLength: 4)
+
+                if let badgeText {
+                    Text(verbatim: badgeText)
+                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(badgeColor == VZ.Palette.inkSecondary ? VZ.Palette.inkSecondary : badgeColor)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(badgeColor.opacity(0.14), in: Capsule())
+                        .overlay(Capsule().strokeBorder(badgeColor.opacity(0.26), lineWidth: 0.5))
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 7)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                shape.fill(
+                    isSelected
+                        ? VZ.Palette.card
+                        : (isHovered ? VZ.Palette.hairline : Color.clear)
+                )
+            )
+            .overlay(
+                shape.strokeBorder(
+                    isSelected ? VZ.Palette.hairlineStrong : Color.clear,
+                    lineWidth: 0.75
+                )
+            )
+            .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .accessibilityLabel(badgeText.map { "\(section.title), \($0)" } ?? section.title)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
 
@@ -264,6 +370,12 @@ private struct ActiveDeviceToolbarMenu: View {
         Menu {
             if controller.devices.isEmpty {
                 Text(controller.isRunning ? "No devices discovered" : "Start bridge to discover devices")
+                if controller.isRunning {
+                    Divider()
+                    Button("Refresh Devices", systemImage: "arrow.clockwise") {
+                        Task { await controller.refreshDevices() }
+                    }
+                }
             } else {
                 ForEach(controller.devices) { dev in
                     Button {

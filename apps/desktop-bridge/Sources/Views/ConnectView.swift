@@ -38,10 +38,21 @@ struct ConnectView: View {
                             .strokeBorder(VZ.Palette.hairline, lineWidth: 0.75)
                     )
 
-                    HStack {
-                        FieldPrint(text: "Bonjour Discovery", color: VZ.Palette.inkSecondary)
-                        Spacer()
-                        bonjourBadge
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            FieldPrint(text: "Bonjour Discovery", color: VZ.Palette.inkSecondary)
+                            Spacer()
+                            bonjourBadge
+                        }
+                        if case .starting = controller.bonjourState {
+                            Text("Allow Local Network access if prompted: System Settings → Privacy & Security → Local Network.")
+                                .font(VZ.Font.caption)
+                                .foregroundStyle(VZ.Palette.inkTertiary)
+                        } else if case .failed = controller.bonjourState {
+                            Text("Enable vzrmcp in System Settings → Privacy & Security → Local Network.")
+                                .font(VZ.Font.caption)
+                                .foregroundStyle(VZ.Palette.ledAmber)
+                        }
                     }
 
                     DotRule(color: VZ.Palette.hairlineStrong)
