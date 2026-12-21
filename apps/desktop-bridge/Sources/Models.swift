@@ -378,3 +378,79 @@ struct LinuxVMEntry: Identifiable, Equatable {
         return parts.joined(separator: " · ")
     }
 }
+
+// MARK: - Ephemeral QR Pairing & Paired Clients
+
+struct PairingSessionInfo: Identifiable, Equatable {
+    var id: String { pairID }
+    let pairID: String
+    let pairSecret: String
+    let code: String
+    let expiresAt: Date
+    let claimed: Bool
+
+    var formattedCode: String {
+        let digits = code.filter(\.isNumber)
+        guard digits.count == 6 else { return code }
+        let idx = digits.index(digits.startIndex, offsetBy: 3)
+        return "\(digits[..<idx]) · \(digits[idx...])"
+    }
+
+    func remainingSeconds(at now: Date) -> Int {
+        max(0, Int(expiresAt.timeIntervalSince(now).rounded(.down)))
+    }
+
+    func isExpired(at now: Date) -> Bool {
+        expiresAt <= now
+    }
+
+    func formattedCountdown(at now: Date) -> String {
+        let secs = remainingSeconds(at: now)
+        let m = secs / 60
+        let s = secs % 60
+        return String(format: "%d:%02d", m, s)
+    }
+}
+
+struct PendingPairingRequest: Identifiable, Equatable {
+    let id: String
+    let clientName: String
+    let deviceModel: String
+    let appBundleID: String
+    let peerIP: String
+    let verificationCode: String
+    let legacyMode: Bool
+    let expiresAt: Date
+
+    var formattedCode: String {
+        let digits = verificationCode.filter(\.isNumber)
+        guard digits.count == 6 else { return verificationCode }
+        let idx = digits.index(digits.startIndex, offsetBy: 3)
+        return "\(digits[..<idx]) · \(digits[idx...])"
+    }
+
+    var subtitle: String {
+        var parts: [String] = []
+        if !deviceModel.isEmpty { parts.append(deviceModel) }
+        if !peerIP.isEmpty { parts.append(peerIP) }
+        if parts.isEmpty { parts.append("Local network") }
+        return parts.joined(separator: " · ")
+    }
+}
+
+struct PairedClientInfo: Identifiable, Equatable {
+    let id: String
+    let name: String
+    let deviceModel: String
+    let appBundleID: String
+    let tokenPrefix: String
+    let allowedPacks: [String]
+    let pairedFromIP: String
+    let pairedAt: Date
+    let lastSeenAt: Date?
+    let lastSeenIP: String
+
+    var packsSummary: String {
+        allowedPacks.isEmpty ? "All enabled packs" : allowedPacks.joined(separator: " · ")
+    }
+}

@@ -4,22 +4,78 @@ import SwiftUI
 struct ConnectView: View {
     let controller: BridgeController
 
-    @State private var showToken = false
-    @State private var confirmRotate = false
+    @State private var showManualTokenSheet = false
+
+    private var pairing: PairingStore { controller.pairing }
+
+    private var activeSession: PairingSessionInfo? {
+        pairing.activeSession
+    }
+
+    private var isSessionExpired: Bool {
+        guard let s = activeSession else { return false }
+        return s.isExpired(at: pairing.nowTick)
+    }
 
     var body: some View {
         VZPage {
-            // 1. iOS AI Agent Apps Pairing Module
-            DotCard("iOS AI Agent Apps", subtitle: "QR · Deep Link · Bonjour") {
+            // Pending pairing request alert directly inside Connect
+            if let req = pairing.pendingRequests.first {
+                DotCard("Approval Waiting", subtitle: "\(String(pairing.pendingRequests.count)) pending") {
+                    HStack(spacing: VZ.Space.md) {
+                        DotLED(color: VZStatus.caution.tint, lit: true, size: 7)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(req.clientName)
+                                .font(VZ.Font.cardTitle)
+                                .foregroundStyle(VZ.Palette.ink)
+                            Text(verbatim: "\(req.subtitle) · Confirm code \(req.formattedCode)")
+                                .font(VZ.Font.monoSmall)
+                                .foregroundStyle(VZ.Palette.inkSecondary)
+                        }
+                        Spacer()
+                        Button("Review Request") {
+                            pairing.activePromptRequest = req
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(VZ.Palette.ledGreen)
+                        .controlSize(.small)
+                    }
+                }
+            }
+
+            // 1. Ephemeral QR Pairing Module
+            DotCard("iOS AI Agent Apps", subtitle: "One-Time QR · Approval Required") {
                 VStack(alignment: .leading, spacing: VZ.Space.lg) {
                     // Dot-matrix QR staging pad
                     HStack {
                         Spacer()
                         VStack(spacing: VZ.Space.sm) {
-                            PairingQRCodeView(payload: controller.pairingQRPayload)
-                            HStack(spacing: 6) {
-                                DotBondMark(ink: VZ.Palette.ink, beacon: VZ.Palette.beacon, width: 16)
-                                FieldPrint(text: "Scan with any LocalMCPKit or Vezir app", color: VZ.Palette.inkTertiary, size: 9.5)
+                            qrStagingArea
+
+                            if let session = activeSession, !isSessionExpired {
+                                HStack(spacing: VZ.Space.md) {
+                                    Text(verbatim: "CODE \(session.formattedCode)")
+                                        .font(.system(size: 13, weight: .bold, design: .monospaced))
+                                        .tracking(1.2)
+                                        .foregroundStyle(VZ.Palette.ink)
+                                    DotLED(
+                                        color: session.remainingSeconds(at: pairing.nowTick) <= 30 ? VZ.Palette.ledAmber : VZ.Palette.ledGreen,
+                                        lit: true,
+                                        size: 5
+                                    )
+                                    Text(verbatim: "EXPIRES \(session.formattedCountdown(at: pairing.nowTick))")
+                                        .font(VZ.Font.silkscreen)
+                                        .foregroundStyle(VZ.Palette.inkSecondary)
+                                }
+                            } else {
+                                HStack(spacing: 6) {
+                                    DotBondMark(ink: VZ.Palette.ink, beacon: VZ.Palette.beacon, width: 16)
+                                    FieldPrint(
+                                        text: controller.isRunning ? "Generate a single-use pairing QR" : "Start bridge to pair devices",
+                                        color: VZ.Palette.inkTertiary,
+                                        size: 9.5
+                                    )
+                                }
                             }
                         }
                         Spacer()
@@ -38,6 +94,38 @@ struct ConnectView: View {
                             .strokeBorder(VZ.Palette.hairline, lineWidth: 0.75)
                     )
 
+                    HStack(spacing: VZ.Space.sm) {
+                        Button(activeSession == nil || isSessionExpired ? "Generate QR Code" : "New QR Code", systemImage: "arrow.clockwise") {
+                            Task { await controller.startPairingSession() }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(!controller.isRunning)
+
+                        Button("Copy Pairing Link", systemImage: "link") {
+                            controller.copy(controller.pairingDeepLink, label: "One-time pairing link")
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(activeSession == nil || isSessionExpired)
+
+                        if activeSession != nil && !isSessionExpired {
+                            Button("Cancel QR") {
+                                Task { await controller.cancelPairingSession() }
+                            }
+                            .buttonStyle(.borderless)
+                            .controlSize(.small)
+                            .foregroundStyle(VZ.Palette.inkSecondary)
+                        }
+                        Spacer()
+                    }
+
+                    Text("Every scan requires explicit approval on this Mac. Paired devices receive their own revocable token — the internal admin key is never placed in QR codes.")
+                        .font(VZ.Font.caption)
+                        .foregroundStyle(VZ.Palette.inkTertiary)
+
+                    DotRule(color: VZ.Palette.hairlineStrong)
+
                     VStack(alignment: .leading, spacing: 4) {
                         HStack {
                             FieldPrint(text: "Bonjour Discovery", color: VZ.Palette.inkSecondary)
@@ -55,36 +143,10 @@ struct ConnectView: View {
                         }
                     }
 
-                    DotRule(color: VZ.Palette.hairlineStrong)
+                    DotRule(color: VZ.Palette.hairline)
 
                     VZCopyField(label: "MCP Endpoint", value: controller.mcpURLString) {
                         controller.copy(controller.mcpURLString, label: "MCP endpoint")
-                    }
-
-                    VZCopyField(label: "Pairing Link", value: controller.pairingDeepLink) {
-                        controller.copy(controller.pairingDeepLink, label: "Pairing link")
-                    }
-
-                    VStack(alignment: .leading, spacing: VZ.Space.xs) {
-                        FieldPrint(text: "Bearer Token")
-                        HStack(spacing: VZ.Space.sm) {
-                            Text(verbatim: showToken ? controller.authToken : String(repeating: "•", count: 16))
-                                .font(VZ.Font.mono)
-                                .foregroundStyle(VZ.Palette.ink)
-                                .textSelection(.enabled)
-                                .lineLimit(1)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                            VZIconButton(title: showToken ? "Hide Token" : "Reveal Token", symbol: showToken ? "eye.slash" : "eye") {
-                                showToken.toggle()
-                            }
-                            VZIconButton(title: "Copy Token", symbol: "doc.on.doc") {
-                                controller.copy(controller.authToken, label: "Bearer token")
-                            }
-                            VZIconButton(title: "Rotate Token…", symbol: "arrow.triangle.2.circlepath") {
-                                confirmRotate = true
-                            }
-                        }
-                        .vzInset()
                     }
 
                     DotRule(color: VZ.Palette.hairlineStrong)
@@ -134,7 +196,62 @@ struct ConnectView: View {
                 }
             }
 
-            // 2. iOS Integration Kit Module
+            // 2. Paired Devices Module
+            DotCard(
+                "Paired Devices",
+                subtitle: pairing.pairedClients.isEmpty ? "0 paired" : "\(String(pairing.pairedClients.count)) paired"
+            ) {
+                VStack(alignment: .leading, spacing: VZ.Space.md) {
+                    if pairing.pairedClients.isEmpty {
+                        Text("No devices paired yet. Scan the QR code above or create a manual client token for non-QR MCP apps.")
+                            .font(VZ.Font.secondary)
+                            .foregroundStyle(VZ.Palette.inkSecondary)
+                    } else {
+                        VStack(spacing: 0) {
+                            ForEach(Array(pairing.pairedClients.enumerated()), id: \.element.id) { index, client in
+                                if index > 0 {
+                                    DotRule(color: VZ.Palette.hairline)
+                                        .padding(.vertical, VZ.Space.sm)
+                                }
+                                HStack(spacing: VZ.Space.md) {
+                                    DotLED(color: VZ.Palette.ledGreen, lit: true, size: 6)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        HStack(spacing: 6) {
+                                            Text(client.name)
+                                                .font(VZ.Font.body.weight(.semibold))
+                                                .foregroundStyle(VZ.Palette.ink)
+                                            Text(verbatim: client.tokenPrefix)
+                                                .font(VZ.Font.monoSmall)
+                                                .foregroundStyle(VZ.Palette.inkTertiary)
+                                        }
+                                        Text(verbatim: clientDetail(client))
+                                            .font(VZ.Font.caption)
+                                            .foregroundStyle(VZ.Palette.inkSecondary)
+                                    }
+                                    Spacer()
+                                    Button("Revoke", role: .destructive) {
+                                        Task { await controller.revokeClient(id: client.id, name: client.name) }
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                }
+                            }
+                        }
+                    }
+                    DotRule(color: VZ.Palette.hairline)
+                    HStack {
+                        Button("Manual Token…", systemImage: "plus") {
+                            showManualTokenSheet = true
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(!controller.isRunning)
+                        Spacer()
+                    }
+                }
+            }
+
+            // 3. iOS Integration Kit Module
             DotCard("iOS Developer Kit · LocalMCPKit", subtitle: "Swift 6 · App-Store-safe") {
                 VStack(alignment: .leading, spacing: VZ.Space.md) {
                     Text("Drop-in zero-dependency Swift Package for any iOS 18+ AI agent app.")
@@ -149,7 +266,7 @@ struct ConnectView: View {
                 }
             }
 
-            // 3. Desktop Agents Module
+            // 4. Desktop Agents Module
             DotCard("Desktop Agents", subtitle: "stdio MCP") {
                 VStack(alignment: .leading, spacing: VZ.Space.md) {
                     Text("Add vzrmcp to Claude Code, Codex, Cursor or Antigravity over stdio.")
@@ -172,7 +289,7 @@ struct ConnectView: View {
                 }
             }
 
-            // 4. Bridge Status Module
+            // 5. Bridge Status Module
             DotCard("Bridge Status") {
                 VStack(alignment: .leading, spacing: VZ.Space.md) {
                     HStack {
@@ -202,12 +319,57 @@ struct ConnectView: View {
         }
         .navigationTitle("Connect")
         .navigationSubtitle(controller.mcpURLString)
-        .alert("Rotate Bearer Token?", isPresented: $confirmRotate) {
-            Button("Rotate Token", role: .destructive) { controller.rotateToken() }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("This restarts the bridge and disconnects paired clients until they use the new token.")
+        .onAppear {
+            if controller.isRunning {
+                Task {
+                    await controller.refreshPairing()
+                    if controller.pairing.activeSession == nil || controller.pairing.activeSession?.isExpired(at: Date()) == true {
+                        await controller.startPairingSession()
+                    }
+                }
+            }
         }
+        .sheet(isPresented: $showManualTokenSheet) {
+            ManualTokenSheet(controller: controller) {
+                showManualTokenSheet = false
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var qrStagingArea: some View {
+        if let _ = activeSession, !isSessionExpired, !controller.pairingQRPayload.isEmpty {
+            PairingQRCodeView(payload: controller.pairingQRPayload)
+        } else {
+            VStack(spacing: VZ.Space.sm) {
+                Image(systemName: isSessionExpired ? "clock.badge.exclamationmark" : "qrcode")
+                    .font(.system(size: 32))
+                    .foregroundStyle(VZ.Palette.inkTertiary)
+                Text(isSessionExpired ? "QR Code Expired" : (controller.isRunning ? "No Active QR" : "Bridge Stopped"))
+                    .font(VZ.Font.body.weight(.medium))
+                    .foregroundStyle(VZ.Palette.inkSecondary)
+                if controller.isRunning {
+                    Button("Generate New QR") {
+                        Task { await controller.startPairingSession() }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                }
+            }
+            .frame(width: VZ.Layout.qrSize, height: VZ.Layout.qrSize)
+            .padding(VZ.Space.md)
+            .background(VZ.Palette.card, in: RoundedRectangle(cornerRadius: VZ.Radius.card, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: VZ.Radius.card, style: .continuous)
+                    .strokeBorder(VZ.Palette.hairlineStrong, lineWidth: 0.75)
+            )
+        }
+    }
+
+    private func clientDetail(_ client: PairedClientInfo) -> String {
+        var parts = [client.packsSummary]
+        if !client.lastSeenIP.isEmpty { parts.append(client.lastSeenIP) }
+        return parts.joined(separator: " · ")
     }
 
     @ViewBuilder
@@ -244,7 +406,106 @@ private struct PairingQRCodeView: View {
                     RoundedRectangle(cornerRadius: VZ.Radius.card, style: .continuous)
                         .strokeBorder(Color.black.opacity(0.08), lineWidth: 0.75)
                 )
-                .accessibilityLabel("Pairing QR code")
+                .accessibilityLabel("One-time pairing QR code")
+        }
+    }
+}
+
+private struct ManualTokenSheet: View {
+    let controller: BridgeController
+    let onClose: () -> Void
+
+    @State private var name: String = ""
+    @State private var selectedPacks: Set<String> = []
+    @State private var mintedToken: String? = nil
+    @State private var isCreating = false
+
+    private var availablePackIDs: [String] {
+        controller.toolPacks.packs.isEmpty
+            ? ["web", "mac_workspace", "linux_vm", "phone"]
+            : controller.toolPacks.packs.map(\.id)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: VZ.Space.lg) {
+            HStack {
+                Text(mintedToken == nil ? "Create Manual Client Token" : "Copy Client Token")
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(VZ.Palette.ink)
+                Spacer()
+            }
+
+            if let mintedToken {
+                Text("This token is shown only once. vzrmcp stores only its SHA-256 hash.")
+                    .font(VZ.Font.secondary)
+                    .foregroundStyle(VZ.Palette.inkSecondary)
+
+                VZCopyField(label: "Client Bearer Token", value: mintedToken) {
+                    controller.copy(mintedToken, label: "Client token")
+                }
+
+                HStack {
+                    Spacer()
+                    Button("Done", action: onClose)
+                        .buttonStyle(.borderedProminent)
+                        .keyboardShortcut(.defaultAction)
+                }
+            } else {
+                TextField("Client name (e.g. Cursor, Shortcuts, Test iPhone)", text: $name)
+                    .textFieldStyle(.roundedBorder)
+
+                DotCard("Allowed Tool Packs") {
+                    VStack(spacing: 0) {
+                        let items: [(id: String, name: String)] = controller.toolPacks.packs.isEmpty
+                            ? [("web", "Web Research"), ("mac_workspace", "Mac Workspace"), ("linux_vm", "Linux Sandbox & Browser"), ("phone", "Phone Control")]
+                            : controller.toolPacks.packs.map { ($0.id, $0.name) }
+                        ForEach(Array(items.enumerated()), id: \.element.id) { index, pack in
+                            if index > 0 {
+                                DotRule(color: VZ.Palette.hairline).padding(.vertical, VZ.Space.xs)
+                            }
+                            Toggle(pack.name, isOn: Binding(
+                                get: { selectedPacks.contains(pack.id) },
+                                set: { on in
+                                    if on { selectedPacks.insert(pack.id) }
+                                    else { selectedPacks.remove(pack.id) }
+                                }
+                            ))
+                            .toggleStyle(.switch)
+                            .tint(VZ.Palette.beacon)
+                        }
+                    }
+                }
+
+                HStack {
+                    Spacer()
+                    Button("Cancel", action: onClose)
+                        .buttonStyle(.bordered)
+                        .keyboardShortcut(.cancelAction)
+                    Button("Create Token") {
+                        isCreating = true
+                        let packs = availablePackIDs.filter { selectedPacks.contains($0) }
+                        let label = name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Manual MCP Client" : name
+                        Task {
+                            if let res = await controller.createManualClient(name: label, allowedPacks: packs) {
+                                mintedToken = res.token
+                            }
+                            isCreating = false
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(isCreating || selectedPacks.isEmpty)
+                    .keyboardShortcut(.defaultAction)
+                }
+            }
+        }
+        .padding(VZ.Space.xl)
+        .frame(width: 420)
+        .background(VZ.Palette.ground)
+        .onAppear {
+            if selectedPacks.isEmpty {
+                let enabled = controller.toolPacks.packs.filter(\.enabled).map(\.id)
+                selectedPacks = Set(enabled.isEmpty ? availablePackIDs : enabled)
+            }
         }
     }
 }

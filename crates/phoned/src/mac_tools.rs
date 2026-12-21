@@ -496,11 +496,16 @@ pub fn mac_clipboard_read() -> JsonValue {
     } else {
         raw.into_owned()
     };
+    let redacted = phonecore::redactor::redact_text(&text);
     JsonValue::object(vec![
         ("ok", JsonValue::Bool(true)),
-        ("text", JsonValue::String(text)),
+        ("text", JsonValue::String(redacted.redacted_text)),
         ("length", JsonValue::Number(len as f64)),
         ("truncated", JsonValue::Bool(truncated)),
+        (
+            "redacted_kinds",
+            JsonValue::Array(redacted.kinds.into_iter().map(JsonValue::String).collect()),
+        ),
     ])
 }
 

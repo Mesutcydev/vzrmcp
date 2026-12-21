@@ -132,7 +132,18 @@ fn contains_password_hint(label: &str) -> bool {
 }
 
 fn redact_api_keys(input: &str) -> Option<(String, bool)> {
-    const PREFIXES: &[&str] = &["sk-", "ghp_", "github_pat_", "xoxb-", "AIza", "AKIA"];
+    const PREFIXES: &[&str] = &[
+        "sk-",
+        "ghp_",
+        "github_pat_",
+        "xoxb-",
+        "AIza",
+        "AKIA",
+        "vz_",
+        "vzc_",
+        "vzp_",
+        "vz-",
+    ];
     let mut out = String::with_capacity(input.len());
     let mut hit = false;
     let bytes = input.as_bytes();

@@ -10,6 +10,8 @@ public struct MCPServerPickerView: View {
     @State private var selectedName: String = "vzrmcp"
     @State private var bearerToken: String = ""
     @State private var pairingText: String = ""
+    @State private var loadedPayload: MCPPairingPayload?
+    @State private var awaitingCode: String?
     @State private var isTesting: Bool = false
     @State private var statusMessage: String?
     @State private var errorMessage: String?
@@ -54,8 +56,12 @@ public struct MCPServerPickerView: View {
                     selectedName = parsed.name
                     selectedURL = parsed.url.absoluteString
                     bearerToken = parsed.bearerToken ?? ""
+                    loadedPayload = parsed
+                    awaitingCode = nil
                     errorMessage = nil
-                    statusMessage = "Loaded \(parsed.name)"
+                    statusMessage = parsed.requiresPairingHandshake
+                        ? "Ready to pair with \(parsed.name) (code \(parsed.verificationCode ?? "—"))"
+                        : "Loaded \(parsed.name)"
                 }
                 .disabled(pairingText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
@@ -78,6 +84,20 @@ public struct MCPServerPickerView: View {
                 .disabled(isTesting || URL(string: selectedURL) == nil)
             }
 
+            if let awaitingCode {
+                Section {
+                    HStack(spacing: 10) {
+                        ProgressView().controlSize(.small)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Waiting for Mac approval…")
+                                .font(.body.weight(.medium))
+                            Text(verbatim: "Confirm code \(awaitingCode) in vzrmcp.")
+                                .font(.caption.monospaced())
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
             if let statusMessage {
                 Section {
                     Label(statusMessage, systemImage: "checkmark.circle.fill")
@@ -104,19 +124,33 @@ public struct MCPServerPickerView: View {
         isTesting = true
         errorMessage = nil
         statusMessage = nil
-        defer { isTesting = false }
+        awaitingCode = nil
+        defer {
+            isTesting = false
+            awaitingCode = nil
+        }
 
         let token = bearerToken.trimmingCharacters(in: .whitespacesAndNewlines)
-        let pairing = MCPPairingPayload(
-            name: selectedName.isEmpty ? (url.host ?? "MCP Server") : selectedName,
-            url: url,
-            bearerToken: token.isEmpty ? nil : token
-        )
-        let client = LocalMCPClient(pairing: pairing)
+        let candidate: MCPPairingPayload
+        if let loaded = loadedPayload, loaded.url == url, loaded.requiresPairingHandshake {
+            candidate = loaded
+        } else {
+            candidate = MCPPairingPayload(
+                name: selectedName.isEmpty ? (url.host ?? "MCP Server") : selectedName,
+                url: url,
+                bearerToken: token.isEmpty ? nil : token
+            )
+        }
         do {
+            let (approvedPairing, client) = try await LocalMCPClient.completePairing(
+                from: candidate,
+                onAwaitingApproval: { code in
+                    Task { @MainActor in awaitingCode = code }
+                }
+            )
             let info = try await client.connect()
             statusMessage = "Connected to \(info.name) v\(info.version)"
-            onConnect(pairing, info)
+            onConnect(approvedPairing, info)
         } catch {
             errorMessage = error.localizedDescription
         }

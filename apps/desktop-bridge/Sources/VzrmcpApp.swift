@@ -37,6 +37,10 @@ final class VzrmcpAppDelegate: NSObject, NSApplicationDelegate {
                 _ = await controller.waitForBridgeHealth(timeoutSeconds: 4.0)
                 await controller.refreshToolPacks()
                 await controller.refreshDevices()
+                await controller.refreshPairing()
+                if controller.selectedSection == .connect {
+                    await controller.startPairingSession()
+                }
                 await controller.refreshLinuxVM()
                 await controller.refreshContainerVMs()
 
@@ -136,6 +140,7 @@ struct VzrmcpApp: App {
                 controller: appDelegate.controller,
                 vmStore: appDelegate.controller.vmStore,
                 approvals: appDelegate.controller.approvals,
+                pairing: appDelegate.controller.pairing,
                 onOpenMainWindow: { section in
                     if let section {
                         appDelegate.controller.onSectionChanged(section)
@@ -155,7 +160,7 @@ struct VzrmcpApp: App {
         } label: {
             MenuBarStatusIcon(
                 isRunning: appDelegate.controller.isRunning,
-                pendingCount: appDelegate.controller.approvals.pending.count
+                pendingCount: appDelegate.controller.approvals.pending.count + appDelegate.controller.pairing.pendingRequests.count
             )
         }
         .menuBarExtraStyle(.window)

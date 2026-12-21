@@ -109,7 +109,6 @@ impl ToolPackId {
             | "phone_recipe_save"
             | "phone_recipe_run"
             | "phone_recipe_delete"
-            | "phone_approve"
             | "phone_policy_status" => Some(Self::Phone),
             _ => None,
         }
@@ -217,6 +216,11 @@ impl HubConfig {
     pub fn save(&self, path: &Path) -> Result<(), String> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|e| format!("Failed to create config dir: {e}"))?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+            }
         }
         let doc = JsonValue::object(vec![
             ("version", JsonValue::Number(1.0)),
@@ -242,7 +246,18 @@ impl HubConfig {
         let tmp = path.with_extension("json.tmp");
         fs::write(&tmp, doc.to_json_string())
             .map_err(|e| format!("Failed to write config temp file: {e}"))?;
-        fs::rename(&tmp, path).map_err(|e| format!("Failed to save config: {e}"))
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
+        }
+        fs::rename(&tmp, path).map_err(|e| format!("Failed to save config: {e}"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+        }
+        Ok(())
     }
 
     pub fn is_pack_enabled(&self, pack: ToolPackId) -> bool {

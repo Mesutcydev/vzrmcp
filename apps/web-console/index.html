@@ -387,17 +387,51 @@
     let lastSnapshot = null;
     let observeInFlight = false;
 
+    let adminToken = '';
+    if (window.location.hash.startsWith('#token=')) {
+      adminToken = decodeURIComponent(window.location.hash.slice('#token='.length));
+      history.replaceState(null, '', window.location.pathname + window.location.search);
+    }
+
     function logLine(msg) {
       const el = document.getElementById('log');
       const ts = new Date().toLocaleTimeString([], { hour12: false });
       el.textContent = `[${ts}] ${msg}\n` + el.textContent;
     }
 
+    function ensureTokenPrompt() {
+      if (adminToken || document.getElementById('token-prompt')) return;
+      const bar = document.createElement('div');
+      bar.id = 'token-prompt';
+      bar.style.cssText = 'position:fixed;inset:0;background:rgba(9,11,16,0.92);display:flex;align-items:center;justify-content:center;z-index:99;';
+      bar.innerHTML = `<div class="card" style="width:360px;gap:10px;">
+        <div style="font-size:14px;font-weight:600;">vzrmcp Console Authentication</div>
+        <div class="meta">Open this console from the vzrmcp app (Connect → Open Web Console) or enter your local admin token.</div>
+        <input id="token-input" type="password" placeholder="Admin token (vz_…)" style="padding:8px;border-radius:8px;border:1px solid var(--hairline-strong);background:var(--surface-2);color:var(--ink);font-family:var(--mono);" />
+        <button id="token-submit" class="btn primary">Unlock Console</button>
+      </div>`;
+      document.body.appendChild(bar);
+      document.getElementById('token-submit').onclick = () => {
+        const val = document.getElementById('token-input').value.trim();
+        if (!val) return;
+        adminToken = val;
+        bar.remove();
+        refreshAll();
+      };
+    }
+
+    function escapeHtml(s) {
+      return String(s ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+    }
+
     async function api(path, opts = {}) {
-      const res = await fetch(path, {
-        headers: { 'Content-Type': 'application/json' },
-        ...opts,
-      });
+      const headers = { 'Content-Type': 'application/json', ...(opts.headers || {}) };
+      if (adminToken) headers['Authorization'] = `Bearer ${adminToken}`;
+      const res = await fetch(path, { ...opts, headers });
+      if (res.status === 401) {
+        ensureTokenPrompt();
+        return { error: 'Authentication required' };
+      }
       return res.json();
     }
 
@@ -665,16 +699,22 @@
       items.forEach(t => {
         const card = document.createElement('div');
         card.className = 'ticket';
+        const safeId = escapeHtml(t.ticket_id);
+        const safeRisk = escapeHtml(t.risk_level);
+        const safeReason = escapeHtml(t.reason);
+        const safeSeq = escapeHtml(t.expected_frame_seq);
         card.innerHTML = `
           <div class="row" style="justify-content:space-between;">
-            <span class="badge">${t.risk_level}</span>
-            <span class="meta" style="font-family:var(--mono);font-size:10px;">${t.ticket_id} · F#${t.expected_frame_seq}</span>
+            <span class="badge">${safeRisk}</span>
+            <span class="meta" style="font-family:var(--mono);font-size:10px;">${safeId} · F#${safeSeq}</span>
           </div>
-          <div style="font-size:12.5px;font-weight:600;">${t.reason}</div>
+          <div style="font-size:12.5px;font-weight:600;">${safeReason}</div>
           <div class="row">
-            <button class="btn approve" style="flex:1" onclick="decide('${t.ticket_id}', true)">Approve &amp; Run</button>
-            <button class="btn reject" style="flex:1" onclick="decide('${t.ticket_id}', false)">Reject</button>
+            <button class="btn approve" style="flex:1" data-approve="1">Approve &amp; Run</button>
+            <button class="btn reject" style="flex:1" data-approve="0">Reject</button>
           </div>`;
+        card.querySelector('[data-approve="1"]').onclick = () => decide(t.ticket_id, true);
+        card.querySelector('[data-approve="0"]').onclick = () => decide(t.ticket_id, false);
         container.appendChild(card);
       });
     }

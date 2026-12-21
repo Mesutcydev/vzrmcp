@@ -123,6 +123,62 @@ struct LocalMCPKitTests {
             Issue.record("Unexpected error: \(error)")
         }
     }
+
+    @Test func v2PairingPayloadParsesAndCompletesHandshake() async throws {
+        let qrV2 = #"{"type":"vzrmcp_mcp","version":"2","name":"Mac","url":"http://192.168.1.42:7740/mcp","pair_url":"http://192.168.1.42:7740/api/v1/pairing/request","pair_id":"abc123","token":"vzp_secret","code":"482917","expires_at":1900000000}"#
+        let parsed = try #require(MCPPairingPayload.parse(qrV2))
+        #expect(parsed.requiresPairingHandshake == true)
+        #expect(parsed.pairID == "abc123")
+        #expect(parsed.verificationCode == "482917")
+
+        let deepV2 = "vzrmcp://pair?v=2&url=http%3A%2F%2F192.168.1.42%3A7740%2Fmcp&pair_url=http%3A%2F%2F192.168.1.42%3A7740%2Fapi%2Fv1%2Fpairing%2Frequest&pair_id=pid1&token=vzp_tok&code=123456&name=Studio"
+        let parsedDeep = try #require(MCPPairingPayload.parse(deepV2))
+        #expect(parsedDeep.requiresPairingHandshake == true)
+        #expect(parsedDeep.name == "Studio")
+        #expect(parsedDeep.verificationCode == "123456")
+
+        MockURLProtocol.reset()
+        MockURLProtocol.handler = { request in
+            switch request.url?.path {
+            case "/api/v1/pairing/request":
+                let resp = #"{"ok":true,"status":"pending_approval","request_id":"pr-1","poll_secret":"poll-1","verification_code":"482917","expires_in":120}"#
+                return (200, ["Content-Type": "application/json"], Data(resp.utf8))
+            case "/api/v1/pairing/poll":
+                let resp = #"{"ok":true,"status":"approved","client_id":"cli-1","token":"vzc_issued_client_tok","allowed_packs":["web"]}"#
+                return (200, ["Content-Type": "application/json"], Data(resp.utf8))
+            default:
+                return (404, [:], Data())
+            }
+        }
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.protocolClasses = [MockURLProtocol.self]
+        let (approved, client) = try await LocalMCPClient.completePairing(
+            from: parsed,
+            clientName: "TestApp",
+            sessionConfiguration: cfg
+        )
+        #expect(approved.bearerToken == "vzc_issued_client_tok")
+        #expect(approved.requiresPairingHandshake == false)
+        #expect(await client.bearerToken == "vzc_issued_client_tok")
+
+        // Rejected flow surfaces pairingRejected.
+        MockURLProtocol.handler = { request in
+            switch request.url?.path {
+            case "/api/v1/pairing/request":
+                return (200, ["Content-Type": "application/json"], Data(#"{"ok":true,"status":"pending_approval","request_id":"pr-2","poll_secret":"poll-2","verification_code":"111222"}"#.utf8))
+            case "/api/v1/pairing/poll":
+                return (403, ["Content-Type": "application/json"], Data(#"{"ok":false,"status":"rejected","error":"Rejected"}"#.utf8))
+            default:
+                return (404, [:], Data())
+            }
+        }
+        do {
+            _ = try await LocalMCPClient.completePairing(from: parsed, clientName: "TestApp", sessionConfiguration: cfg)
+            Issue.record("Expected pairingRejected")
+        } catch let err as MCPClientError {
+            #expect(err == .pairingRejected)
+        }
+    }
 }
 
 private func readBody(_ request: URLRequest) -> Data {

@@ -3,6 +3,7 @@ import SwiftUI
 struct ApprovalsView: View {
     let controller: BridgeController
     let approvals: ApprovalStore
+    let pairing: PairingStore
     let activity: ActivityStore
     let currentFrameSeq: Int
 
@@ -10,8 +11,51 @@ struct ApprovalsView: View {
         Array(activity.events.filter { $0.kind == .policy }.prefix(8))
     }
 
+    private var totalWaiting: Int {
+        approvals.pending.count + pairing.pendingRequests.count
+    }
+
     var body: some View {
         VZPage {
+            if !pairing.pendingRequests.isEmpty {
+                DotCard(
+                    "Device Pairing Requests",
+                    subtitle: "\(String(pairing.pendingRequests.count)) waiting"
+                ) {
+                    VStack(spacing: 0) {
+                        ForEach(Array(pairing.pendingRequests.enumerated()), id: \.element.id) { index, req in
+                            if index > 0 {
+                                DotRule(color: VZ.Palette.hairlineStrong)
+                                    .padding(.vertical, VZ.Space.md)
+                            }
+                            HStack(spacing: VZ.Space.md) {
+                                DotLED(color: VZStatus.caution.tint, lit: true, size: 7)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(req.clientName)
+                                        .font(VZ.Font.cardTitle)
+                                        .foregroundStyle(VZ.Palette.ink)
+                                    Text(verbatim: "\(req.subtitle) · Code \(req.formattedCode)")
+                                        .font(VZ.Font.monoSmall)
+                                        .foregroundStyle(VZ.Palette.inkSecondary)
+                                }
+                                Spacer()
+                                Button("Reject", role: .destructive) {
+                                    Task { await controller.decidePairing(requestID: req.id, approve: false, allowedPacks: []) }
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                Button("Review & Approve") {
+                                    pairing.activePromptRequest = req
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .tint(VZ.Palette.ledGreen)
+                                .controlSize(.small)
+                            }
+                        }
+                    }
+                }
+            }
+
             DotCard(
                 "Waiting for You",
                 subtitle: approvals.pending.isEmpty ? "0 pending" : "\(String(approvals.pending.count)) waiting"
@@ -113,7 +157,7 @@ struct ApprovalsView: View {
             }
         }
         .navigationTitle("Approvals")
-        .navigationSubtitle(approvals.pending.isEmpty ? "Nothing waiting" : "\(String(approvals.pending.count)) waiting")
+        .navigationSubtitle(totalWaiting == 0 ? "Nothing waiting" : "\(String(totalWaiting)) waiting")
     }
 
     private func tint(for o: DecisionOutcome) -> Color {

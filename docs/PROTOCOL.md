@@ -4,9 +4,9 @@ vzrmcp exposes three consistent control interfaces backed by the exact same `pho
 
 | Interface | Endpoint / Transport | Auth | Primary Consumers |
 | :--- | :--- | :--- | :--- |
-| **Streamable HTTP MCP (`2025-06-18`)** | `POST /mcp` | Optional `Authorization: Bearer <token>` | Vezir iOS (`Settings › Connections`), remote MCP clients |
+| **Streamable HTTP MCP (`2025-11-25` / `2025-06-18`)** | `POST /mcp` | Paired client (`vzc_`) or Admin (`vz_`) Bearer token | LocalMCPKit iOS apps, Vezir iOS, remote MCP clients |
 | **Stdio MCP (JSON-RPC 2.0)** | `phoned mcp` (stdin/stdout) | Local OS process | Claude Code, Codex, Cursor, local agents |
-| **REST + Vezir Bridge Envelope** | `/api/v1/*` | Bearer required for non-loopback callers when a token is configured; loopback (desktop app, web console) is exempt |
+| **REST + Vezir Bridge Envelope** | `/api/v1/*` | Bearer required on all non-public routes when `VZRMCP_AUTH` is configured; host-admin routes require loopback + Admin token |
 
 ---
 
@@ -23,8 +23,17 @@ vzrmcp exposes three consistent control interfaces backed by the exact same `pho
 | `POST` | `/api/v1/observe` | Captures a PII-redacted `0..1000` normalized `ScreenSnapshot` (with live JPEG preview when available) |
 | `POST` | `/api/v1/act` | Submits an `ActionCommand` through the deterministic Policy Firewall |
 | `POST` | `/api/v1/task` | Runs an ordered `steps` plan in one call (same engine as the `phone_task` MCP tool) |
+| `GET` | `/api/v1/discovery` | Safe unauthenticated metadata (includes `pairing_version: 2`, `pairing_endpoint`) |
+| `POST` | `/api/v1/pairing/request` | Submit ephemeral v2 QR pairing request (`pair_id`, `pair_secret`, `client_name`, `device_model`, `app_bundle_id`); returns `request_id`, `poll_secret`, `verification_code` |
+| `POST` | `/api/v1/pairing/poll` | Long-poll pairing decision (`request_id`, `poll_secret`); returns one-time `vzc_` client token on approval |
+| `POST` / `DELETE` | `/api/v1/pairing/session` | **Admin (loopback + `vz_`):** start or cancel the active single-use QR session |
+| `GET` | `/api/v1/pairing/requests` | **Admin (loopback + `vz_`):** active QR session metadata and pending pairing requests |
+| `POST` | `/api/v1/pairing/decide` | **Admin (loopback + `vz_`):** approve (with `allowed_packs`) or reject a pairing request |
+| `GET` | `/api/v1/clients` | **Admin (loopback + `vz_`):** list paired clients (metadata + prefix only, never token hashes) |
+| `POST` | `/api/v1/clients/create` | **Admin (loopback + `vz_`):** mint a named revocable `vzc_` token (returned once) |
+| `POST` | `/api/v1/clients/revoke` / `revoke_all` | **Admin (loopback + `vz_`):** revoke one or all paired client tokens |
 | `GET` | `/api/v1/approvals` | Lists pending Policy Firewall approval tickets |
-| `POST` | `/api/v1/approvals/decide` | Approves or rejects a pending ticket (`{"ticket_id":"...","approve":true}`) |
+| `POST` | `/api/v1/approvals/decide` | **Admin (loopback + `vz_`):** approves or rejects a pending ticket (`{"ticket_id":"...","approve":true}`) |
 | `GET` / `POST` | `/api/v1/vezir/envelope` | Native Vezir Bridge envelope (`heartbeat`, `tools_list`, `tool_call` → `tool_result`) |
 | `GET` | `/api/v1/frame.jpg` | Latest live phone frame (see Preview stream below) |
 | `GET` | `/api/v1/vm` | Linux VM machine status: runtime (Apple container CLI, image, port), state (`not_created`, `building_image`, `starting`, `running`, `stopped`, `error`), specs (2 CPUs, 2 GB RAM by default, Linux arm64, Chromium), shared `/workspace`, current browser page, `screen_rev` (ms of the last screen-changing browser action; refetch `/api/v1/vm/screen` only when it changes) and the last 8 commands (oldest → newest) |
@@ -92,8 +101,7 @@ All coordinates use a resolution-independent **`0..1000` normalized grid** (`[x1
 | `phone_recipe_save` | `false` | `false` | Save or replace a recipe (`name`, optional `description`, `steps` 1–20) |
 | `phone_recipe_run` | `false` | `false` | Run a saved recipe by name through the same Policy Firewall |
 | `phone_recipe_delete` | `false` | `true` | Delete a saved recipe by name |
-| `phone_approve` | `false` | `true` | Approve or reject a pending Policy Firewall ticket |
-| `phone_policy_status` | `true` | `false` | List pending human-approval tickets |
+| `phone_policy_status` | `true` | `false` | List pending human-approval tickets (approvals are performed only in the Mac app) |
 | `vm_status` | `true` | `false` | Linux VM machine on the Mac: state, specs, `/workspace`, browser page and recent commands |
 | `vm_start` | `false` | `false` | Build the image if needed (first time, minutes) and boot the Linux VM (Apple container) |
 | `vm_stop` | `false` | `false` | Stop the Linux VM; `/workspace` files stay on the Mac |

@@ -6,6 +6,7 @@ struct SettingsView: View {
 
     @State private var portText: String = ""
     @State private var confirmRotate = false
+    @State private var confirmRevokeAll = false
 
     private let ramOptions = [1024, 2048, 4096, 8192]
 
@@ -60,11 +61,17 @@ struct SettingsView: View {
                 }
 
                 HStack {
-                    Text("Bearer Token")
+                    Text(verbatim: "Paired Devices (\(String(controller.pairing.pairedClients.count)))")
                     Spacer()
-                    Button("Copy Token") {
-                        controller.copy(controller.authToken, label: "Bearer token")
+                    Button("Revoke All…", role: .destructive) {
+                        confirmRevokeAll = true
                     }
+                    .disabled(controller.pairing.pairedClients.isEmpty || !controller.isRunning)
+                }
+
+                HStack {
+                    Text("Internal Bridge Key")
+                    Spacer()
                     Button("Rotate…", role: .destructive) {
                         confirmRotate = true
                     }
@@ -94,11 +101,19 @@ struct SettingsView: View {
         .background(VZ.Palette.ground)
         .frame(width: 500, height: 510)
         .onAppear { portText = String(controller.port) }
-        .alert("Rotate Bearer Token?", isPresented: $confirmRotate) {
+        .alert("Rotate Internal Bridge Key?", isPresented: $confirmRotate) {
             Button("Rotate", role: .destructive) { controller.rotateToken() }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Paired devices will need the new token to reconnect.")
+            Text("Restarts the local bridge daemon with a new internal admin key. Paired devices stay paired.")
+        }
+        .alert("Revoke All Paired Devices?", isPresented: $confirmRevokeAll) {
+            Button("Revoke All", role: .destructive) {
+                Task { await controller.revokeAllClients() }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("All paired iOS and MCP clients will be disconnected immediately and must pair again.")
         }
     }
 

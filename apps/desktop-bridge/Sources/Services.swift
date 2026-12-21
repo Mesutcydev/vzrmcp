@@ -2,6 +2,7 @@ import AppKit
 import CoreImage
 import CoreImage.CIFilterBuiltins
 import Foundation
+import Security
 import UserNotifications
 
 // MARK: - Cached QR Code Renderer (Shared CIContext, Never Recomputed in View.body)
@@ -54,7 +55,7 @@ final class MJPEGStreamClient: NSObject, URLSessionDataDelegate, @unchecked Send
         super.init()
     }
 
-    func start(url: URL) {
+    func start(url: URL, bearerToken: String? = nil) {
         stop()
         lock.lock()
         isStopped = false
@@ -68,7 +69,11 @@ final class MJPEGStreamClient: NSObject, URLSessionDataDelegate, @unchecked Send
         q.maxConcurrentOperationCount = 1
         q.qualityOfService = .userInitiated
         let sess = URLSession(configuration: config, delegate: self, delegateQueue: q)
-        let t = sess.dataTask(with: url)
+        var req = URLRequest(url: url)
+        if let bearerToken, !bearerToken.isEmpty {
+            req.setValue("Bearer \(bearerToken)", forHTTPHeaderField: "Authorization")
+        }
+        let t = sess.dataTask(with: req)
         self.session = sess
         self.task = t
         lock.unlock()
@@ -156,7 +161,7 @@ final class SSEEventClient: NSObject, URLSessionDataDelegate, @unchecked Sendabl
         super.init()
     }
 
-    func start(url: URL) {
+    func start(url: URL, bearerToken: String? = nil) {
         stop()
         lock.lock()
         isStopped = false
@@ -172,6 +177,9 @@ final class SSEEventClient: NSObject, URLSessionDataDelegate, @unchecked Sendabl
         let sess = URLSession(configuration: config, delegate: self, delegateQueue: q)
         var req = URLRequest(url: url)
         req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        if let bearerToken, !bearerToken.isEmpty {
+            req.setValue("Bearer \(bearerToken)", forHTTPHeaderField: "Authorization")
+        }
         let t = sess.dataTask(with: req)
         self.session = sess
         self.task = t
@@ -297,6 +305,7 @@ final class ApprovalNotifier {
     static let shared = ApprovalNotifier()
     private var requested = false
     private var notifiedIDs: Set<String> = []
+    private var notifiedPairingIDs: Set<String> = []
 
     private var isBundledApp: Bool {
         Bundle.main.bundleURL.pathExtension == "app" && Bundle.main.bundleIdentifier != nil
@@ -322,6 +331,87 @@ final class ApprovalNotifier {
             let req = UNNotificationRequest(identifier: "vzrmcp-\(ticket.id)", content: content, trigger: nil)
             UNUserNotificationCenter.current().add(req)
         }
+    }
+
+    func notifyPairingRequests(_ requests: [PendingPairingRequest], appIsActive: Bool) {
+        let currentIDs = Set(requests.map(\.id))
+        notifiedPairingIDs = notifiedPairingIDs.intersection(currentIDs)
+        guard isBundledApp, !appIsActive else { return }
+        requestPermissionIfNeeded()
+        for item in requests where !notifiedPairingIDs.contains(item.id) {
+            notifiedPairingIDs.insert(item.id)
+            let content = UNMutableNotificationContent()
+            content.title = "Pairing Request: \(item.clientName)"
+            content.body = "Confirm code \(item.formattedCode) in vzrmcp to pair \(item.peerIP)."
+            content.sound = .default
+            let req = UNNotificationRequest(identifier: "vzrmcp-pair-\(item.id)", content: content, trigger: nil)
+            UNUserNotificationCenter.current().add(req)
+        }
+    }
+}
+
+// MARK: - Private 0600 Admin Token Store (CSPRNG, Replaces Plaintext UserDefaults)
+
+enum SecureTokenStore {
+    private static var supportDir: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/vzrmcp", isDirectory: true)
+    }
+
+    private static var tokenURL: URL {
+        supportDir.appendingPathComponent(".admin_token", isDirectory: false)
+    }
+
+    static func makeCSPRNGToken(prefix: String = "vz_") -> String {
+        var bytes = [UInt8](repeating: 0, count: 32)
+        let status = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        if status != errSecSuccess {
+            fatalError("SecRandomCopyBytes failed: \(status)")
+        }
+        let b64 = Data(bytes)
+            .base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+        return "\(prefix)\(b64)"
+    }
+
+    static func loadOrCreate() -> String {
+        if let existing = try? String(contentsOf: tokenURL, encoding: .utf8) {
+            let trimmed = existing.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.count >= 24 {
+                enforcePrivatePermissions()
+                // Remove legacy plaintext UserDefaults copy if still present.
+                UserDefaults.standard.removeObject(forKey: "vzrmcp.bridge.token")
+                return trimmed
+            }
+        }
+        // Generate a fresh 256-bit admin token (legacy static QR tokens are intentionally retired).
+        UserDefaults.standard.removeObject(forKey: "vzrmcp.bridge.token")
+        let fresh = makeCSPRNGToken()
+        save(fresh)
+        return fresh
+    }
+
+    static func save(_ token: String) {
+        let fm = FileManager.default
+        try? fm.createDirectory(at: supportDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: supportDir.path)
+        let tmp = tokenURL.appendingPathExtension("tmp")
+        let data = Data(token.utf8)
+        fm.createFile(atPath: tmp.path, contents: data, attributes: [.posixPermissions: 0o600])
+        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: tmp.path)
+        if fm.fileExists(atPath: tokenURL.path) {
+            try? fm.removeItem(at: tokenURL)
+        }
+        try? fm.moveItem(at: tmp, to: tokenURL)
+        enforcePrivatePermissions()
+    }
+
+    private static func enforcePrivatePermissions() {
+        let fm = FileManager.default
+        try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: supportDir.path)
+        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: tokenURL.path)
     }
 }
 

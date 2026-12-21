@@ -5,9 +5,28 @@
 //! and anti-TOCTOU frame freshness before any transport can touch the iPhone.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs::OpenOptions;
+use std::io::Read;
+use std::time::{Duration, Instant};
 
 use crate::json::JsonValue;
 use crate::schema::{ActionCommand, ActionTarget, HardwareButton, NormalizedRect, RiskTier, ScreenSnapshot};
+
+const TICKET_TTL: Duration = Duration::from_secs(300);
+
+fn random_ticket_suffix(seq: u64) -> String {
+    let mut buf = [0u8; 8];
+    if let Ok(mut f) = OpenOptions::new().read(true).open("/dev/urandom") {
+        if f.read_exact(&mut buf).is_ok() {
+            let mut hex = String::with_capacity(16);
+            for b in buf {
+                hex.push_str(&format!("{b:02x}"));
+            }
+            return hex;
+        }
+    }
+    format!("{seq:016x}")
+}
 
 #[derive(Debug, Clone)]
 pub struct PolicyConfig {
@@ -168,6 +187,7 @@ pub struct ApprovalTicket {
     pub expected_frame_seq: u64,
     pub target_box: Option<NormalizedRect>,
     pub approved: Option<bool>,
+    pub created_at: Instant,
 }
 
 /// Stable fingerprint of an action, including its target/text/coordinates.
@@ -224,6 +244,7 @@ impl PolicyFirewall {
         approval_ticket_id: Option<&str>,
     ) -> PolicyVerdict {
         // 1. Check for one-time human approval consumption first.
+        self.prune_tickets();
         if let Some(tid) = approval_ticket_id {
             if let Some(existing) = self.tickets.get(tid) {
                 if existing.approved.is_none() {
@@ -327,6 +348,7 @@ impl PolicyFirewall {
         reason: String,
         approval_ticket_id: Option<&str>,
     ) -> PolicyVerdict {
+        self.prune_tickets();
         if let Some(tid) = approval_ticket_id {
             if let Some(existing) = self.tickets.get(tid) {
                 if existing.approved.is_none() {
@@ -367,8 +389,9 @@ impl PolicyFirewall {
             return PolicyVerdict::Allow { risk, reason };
         }
 
-        let tid = format!("appr-{:06}", self.next_ticket_seq);
+        let seq = self.next_ticket_seq;
         self.next_ticket_seq += 1;
+        let tid = format!("appr-{seq:06}-{}", random_ticket_suffix(seq));
         let ticket = ApprovalTicket {
             ticket_id: tid.clone(),
             device_id: "mac-host".into(),
@@ -379,6 +402,7 @@ impl PolicyFirewall {
             expected_frame_seq: 0,
             target_box: None,
             approved: None,
+            created_at: Instant::now(),
         };
         self.tickets.insert(tid.clone(), ticket);
         self.prune_tickets();
@@ -391,15 +415,17 @@ impl PolicyFirewall {
     }
 
     pub fn decide_ticket(&mut self, ticket_id: &str, approve: bool) -> Option<ApprovalTicket> {
+        self.prune_tickets();
         let t = self.tickets.get_mut(ticket_id)?;
         t.approved = Some(approve);
         Some(t.clone())
     }
 
     pub fn list_pending_tickets(&self) -> Vec<ApprovalTicket> {
+        let now = Instant::now();
         self.tickets
             .values()
-            .filter(|t| t.approved.is_none())
+            .filter(|t| t.approved.is_none() && now.duration_since(t.created_at) < TICKET_TTL)
             .cloned()
             .collect()
     }
@@ -412,8 +438,9 @@ impl PolicyFirewall {
         reason: String,
         target_box: Option<NormalizedRect>,
     ) -> PolicyVerdict {
-        let tid = format!("appr-{:06}", self.next_ticket_seq);
+        let seq = self.next_ticket_seq;
         self.next_ticket_seq += 1;
+        let tid = format!("appr-{seq:06}-{}", random_ticket_suffix(seq));
         let ticket = ApprovalTicket {
             ticket_id: tid.clone(),
             device_id: snapshot
@@ -426,6 +453,7 @@ impl PolicyFirewall {
             expected_frame_seq: snapshot.map(|s| s.frame_seq).unwrap_or(0),
             target_box,
             approved: None,
+            created_at: Instant::now(),
         };
         self.tickets.insert(tid.clone(), ticket);
         self.prune_tickets();
@@ -438,6 +466,9 @@ impl PolicyFirewall {
     }
 
     fn prune_tickets(&mut self) {
+        let now = Instant::now();
+        self.tickets
+            .retain(|_, t| now.duration_since(t.created_at) < TICKET_TTL);
         // Keep ticket storage bounded so unconsumed or rejected tickets cannot grow without limit.
         const MAX_TICKETS: usize = 256;
         if self.tickets.len() > MAX_TICKETS {
@@ -732,5 +763,28 @@ mod host_action_tests {
             fw.evaluate_host_action("mac_write_file", sig, RiskTier::MediumRiskAction, "x".into(), Some(&tid2)),
             PolicyVerdict::Deny { .. }
         ));
+    }
+
+    #[test]
+    fn expired_ticket_is_pruned_and_denied() {
+        let mut fw = PolicyFirewall::new(PolicyConfig::default());
+        let sig = "mac_write_file:/tmp/notes/b.md:5:abc123";
+        let v = fw.evaluate_host_action(
+            "mac_write_file",
+            sig,
+            RiskTier::MediumRiskAction,
+            "Write file".into(),
+            None,
+        );
+        let tid = match v {
+            PolicyVerdict::RequireApproval { ticket_id, .. } => ticket_id,
+            other => panic!("expected RequireApproval, got {other:?}"),
+        };
+        assert!(tid.len() > 15, "ticket ID should include random suffix: {tid}");
+        if let Some(ticket) = fw.tickets.get_mut(&tid) {
+            ticket.created_at = Instant::now() - TICKET_TTL - Duration::from_secs(1);
+        }
+        assert!(fw.list_pending_tickets().is_empty());
+        assert!(fw.decide_ticket(&tid, true).is_none());
     }
 }

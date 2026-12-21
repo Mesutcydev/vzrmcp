@@ -173,17 +173,37 @@ public struct MCPServerEndpoint: Identifiable, Sendable, Equatable, Hashable, Co
     }
 }
 
-/// Decodes either a vzrmcp QR JSON payload (`{"type":"vzrmcp_mcp","url":...,"token":...}`)
-/// or a pairing deep link (`vzrmcp://pair?url=...&token=...&name=...` or `mcp://pair?...`).
+/// Decodes either a vzrmcp QR JSON payload (`v2` with `pair_url`/`pair_id`/`code` or legacy `v1`)
+/// or a pairing deep link (`vzrmcp://pair?...` / `mcp://pair?...`).
 public struct MCPPairingPayload: Sendable, Equatable, Codable {
     public let name: String
     public let url: URL
     public let bearerToken: String?
+    public let pairURL: URL?
+    public let pairID: String?
+    public let verificationCode: String?
+    public let expiresAt: Date?
 
-    public init(name: String, url: URL, bearerToken: String?) {
+    public init(
+        name: String,
+        url: URL,
+        bearerToken: String?,
+        pairURL: URL? = nil,
+        pairID: String? = nil,
+        verificationCode: String? = nil,
+        expiresAt: Date? = nil
+    ) {
         self.name = name
         self.url = url
         self.bearerToken = bearerToken
+        self.pairURL = pairURL
+        self.pairID = pairID
+        self.verificationCode = verificationCode
+        self.expiresAt = expiresAt
+    }
+
+    public var requiresPairingHandshake: Bool {
+        pairURL != nil && pairID != nil && bearerToken != nil
     }
 
     public var endpoint: MCPServerEndpoint {
@@ -204,7 +224,19 @@ public struct MCPPairingPayload: Sendable, Equatable, Codable {
             }
             let name = json["name"]?.stringValue ?? parsedURL.host ?? "MCP Server"
             let token = json["token"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
-            return MCPPairingPayload(name: name, url: parsedURL, bearerToken: token)
+            let pairURL = json["pair_url"]?.stringValue.flatMap { URL(string: $0) }.flatMap { isHTTPURL($0) ? $0 : nil }
+            let pairID = json["pair_id"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
+            let code = json["code"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
+            let expiresAt = json["expires_at"]?.doubleValue.map { Date(timeIntervalSince1970: $0) }
+            return MCPPairingPayload(
+                name: name,
+                url: parsedURL,
+                bearerToken: token,
+                pairURL: pairURL,
+                pairID: pairID,
+                verificationCode: code,
+                expiresAt: expiresAt
+            )
         }
 
         // 2. Pairing deep link (vzrmcp://pair?... or mcp://pair?...)
@@ -219,7 +251,19 @@ public struct MCPPairingPayload: Sendable, Equatable, Codable {
             }
             let name = items.first(where: { $0.name == "name" })?.value ?? parsedURL.host ?? "MCP Server"
             let token = items.first(where: { $0.name == "token" })?.value.flatMap { $0.isEmpty ? nil : $0 }
-            return MCPPairingPayload(name: name, url: parsedURL, bearerToken: token)
+            let pairURL = items.first(where: { $0.name == "pair_url" })?.value.flatMap { URL(string: $0) }.flatMap { isHTTPURL($0) ? $0 : nil }
+            let pairID = items.first(where: { $0.name == "pair_id" })?.value.flatMap { $0.isEmpty ? nil : $0 }
+            let code = items.first(where: { $0.name == "code" })?.value.flatMap { $0.isEmpty ? nil : $0 }
+            let expiresAt = items.first(where: { $0.name == "expires_at" })?.value.flatMap { Double($0) }.map { Date(timeIntervalSince1970: $0) }
+            return MCPPairingPayload(
+                name: name,
+                url: parsedURL,
+                bearerToken: token,
+                pairURL: pairURL,
+                pairID: pairID,
+                verificationCode: code,
+                expiresAt: expiresAt
+            )
         }
 
         // 3. Plain HTTP/HTTPS MCP URL
@@ -380,6 +424,9 @@ public struct MCPResource: Identifiable, Sendable, Equatable, Codable {
 public enum MCPClientError: Error, LocalizedError, Sendable, Equatable {
     case invalidResponse
     case unauthorized
+    case pairingRejected
+    case pairingExpired
+    case pairingFailed(String)
     case httpStatus(Int, String)
     case rpcError(code: Int, message: String)
     case decodingFailed(String)
@@ -390,6 +437,12 @@ public enum MCPClientError: Error, LocalizedError, Sendable, Equatable {
             return "Invalid response from MCP server."
         case .unauthorized:
             return "Unauthorized — check your Bearer token."
+        case .pairingRejected:
+            return "Pairing request was rejected on the Mac."
+        case .pairingExpired:
+            return "Pairing code expired — generate a new QR code on your Mac."
+        case .pairingFailed(let detail):
+            return detail
         case .httpStatus(let code, let detail):
             return "MCP server returned HTTP \(code): \(detail)"
         case .rpcError(let code, let message):

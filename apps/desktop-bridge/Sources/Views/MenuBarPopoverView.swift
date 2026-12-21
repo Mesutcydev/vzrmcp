@@ -6,6 +6,7 @@ struct MenuBarPopoverView: View {
     let controller: BridgeController
     let vmStore: VMStore
     let approvals: ApprovalStore
+    let pairing: PairingStore
     let onOpenMainWindow: (SidebarSection?) -> Void
     let onOpenSettings: () -> Void
     let onQuit: () -> Void
@@ -33,6 +34,37 @@ struct MenuBarPopoverView: View {
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 12)
+
+            // Pending pairing request callout
+            if let pairReq = pairing.pendingRequests.first {
+                Divider()
+                Button {
+                    pairing.activePromptRequest = pairReq
+                    onOpenMainWindow(.connect)
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "qrcode.viewfinder")
+                            .foregroundStyle(.orange)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Pairing: \(pairReq.clientName)")
+                                .font(.callout.weight(.semibold))
+                            Text(verbatim: "Code \(pairReq.formattedCode) · \(pairReq.peerIP)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.caption)
+                            .foregroundStyle(.tertiary)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                    .background(Color.orange.opacity(0.12))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
 
             // Pending approval callout (never silently buried!)
             if !approvals.pending.isEmpty {

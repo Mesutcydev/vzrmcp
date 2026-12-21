@@ -64,7 +64,7 @@ struct MainWindowView: View {
                 enabledToolCount: controller.toolPacks.totalEnabledTools,
                 packStates: controller.toolPacks.packs.map(\.enabled),
                 appVersion: controller.appVersion,
-                pendingApprovalCount: controller.approvals.pending.count,
+                pendingApprovalCount: controller.approvals.pending.count + controller.pairing.pendingRequests.count,
                 vmRunning: controller.vmStore.vm.isRunning,
                 isBridgeRunning: controller.isRunning,
                 port: controller.port
@@ -72,7 +72,22 @@ struct MainWindowView: View {
             .navigationSplitViewColumnWidth(min: VZ.Layout.sidebarMin, ideal: VZ.Layout.sidebarIdeal, max: VZ.Layout.sidebarMax)
         } detail: {
             VStack(spacing: 0) {
-                if !controller.approvals.pending.isEmpty && controller.selectedSection != .approvals {
+                if let firstPair = controller.pairing.pendingRequests.first, controller.pairing.activePromptRequest == nil {
+                    VZBanner(
+                        status: .caution,
+                        title: "Pairing request from \(firstPair.clientName)",
+                        message: "Confirm code \(firstPair.formattedCode) · \(firstPair.subtitle)"
+                    ) {
+                        Button("Review") {
+                            controller.pairing.activePromptRequest = firstPair
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.orange)
+                        .controlSize(.small)
+                    }
+                    .padding(VZ.Space.sm)
+                    Divider()
+                } else if !controller.approvals.pending.isEmpty && controller.selectedSection != .approvals {
                     PendingApprovalsInlineBanner(
                         count: controller.approvals.pending.count,
                         firstReason: controller.approvals.pending.first?.cleanReason ?? "",
@@ -87,6 +102,24 @@ struct MainWindowView: View {
             .overlay(alignment: .bottom) {
                 VZToast(message: controller.toast)
             }
+        }
+        .sheet(item: Binding(
+            get: { controller.pairing.activePromptRequest },
+            set: { controller.pairing.activePromptRequest = $0 }
+        )) { req in
+            PairingApprovalSheet(
+                request: req,
+                packs: controller.toolPacks.packs,
+                onApprove: { packs in
+                    Task { await controller.decidePairing(requestID: req.id, approve: true, allowedPacks: packs) }
+                },
+                onReject: {
+                    Task { await controller.decidePairing(requestID: req.id, approve: false, allowedPacks: []) }
+                },
+                onDismissLater: {
+                    controller.pairing.activePromptRequest = nil
+                }
+            )
         }
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
@@ -350,6 +383,7 @@ private struct DetailSectionRouter: View {
             ApprovalsView(
                 controller: controller,
                 approvals: controller.approvals,
+                pairing: controller.pairing,
                 activity: controller.activity,
                 currentFrameSeq: controller.stream.frameSeq
             )

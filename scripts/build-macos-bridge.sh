@@ -161,6 +161,7 @@ SWIFT_SOURCES=(
   apps/desktop-bridge/Sources/Views/OverviewVMView.swift
   apps/desktop-bridge/Sources/Views/PhoneView.swift
   apps/desktop-bridge/Sources/Views/ApprovalsView.swift
+  apps/desktop-bridge/Sources/Views/PairingApprovalSheet.swift
   apps/desktop-bridge/Sources/Views/ConnectView.swift
   apps/desktop-bridge/Sources/Views/ActivityView.swift
   apps/desktop-bridge/Sources/Views/SettingsView.swift

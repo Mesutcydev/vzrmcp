@@ -242,6 +242,30 @@ final class ToolPackStore {
     }
 }
 
+// MARK: - 4c. Isolated Pairing & Client Devices Store
+
+@MainActor
+@Observable
+final class PairingStore {
+    var activeSession: PairingSessionInfo? = nil
+    var pendingRequests: [PendingPairingRequest] = []
+    var pairedClients: [PairedClientInfo] = []
+    var activePromptRequest: PendingPairingRequest? = nil
+    var nowTick: Date = Date()
+
+    @ObservationIgnored var seenRequestIDs: Set<String> = []
+    @ObservationIgnored var countdownTask: Task<Void, Never>? = nil
+
+    func resetTransient() {
+        countdownTask?.cancel()
+        countdownTask = nil
+        activeSession = nil
+        pendingRequests = []
+        activePromptRequest = nil
+        seenRequestIDs.removeAll(keepingCapacity: false)
+    }
+}
+
 // MARK: - 5. Main Bridge Coordinator (@MainActor @Observable, Visibility-Aware, SSE-Driven)
 
 @MainActor
@@ -253,6 +277,7 @@ final class BridgeController {
     let approvals = ApprovalStore()
     let activity = ActivityStore()
     let toolPacks = ToolPackStore()
+    let pairing = PairingStore()
 
     // Navigation & UI state
     var selectedSection: SidebarSection = .tools
@@ -336,14 +361,7 @@ final class BridgeController {
         if savedMem >= 512 { vmStore.memoryMB = savedMem }
 
         lanIP = Self.detectLocalIP()
-        let savedToken = defaults.string(forKey: "vzrmcp.bridge.token") ?? ""
-        if savedToken.isEmpty {
-            let generated = Self.makeToken()
-            defaults.set(generated, forKey: "vzrmcp.bridge.token")
-            authToken = generated
-        } else {
-            authToken = savedToken
-        }
+        authToken = SecureTokenStore.loadOrCreate()
         bonjour.onStateChanged = { [weak self] next in
             guard let self else { return }
             self.bonjourState = next
@@ -398,10 +416,15 @@ final class BridgeController {
     }
 
     var baseURL: String { "http://127.0.0.1:\(port)" }
-    var consoleURL: URL { URL(string: "\(baseURL)/")! }
+    var consoleURL: URL { URL(string: "\(baseURL)/#token=\(authToken)")! }
     var mcpURLString: String {
         let host = bindLAN ? lanIP : "127.0.0.1"
         return "http://\(host):\(port)/mcp"
+    }
+
+    var pairingEndpointURLString: String {
+        let host = bindLAN ? lanIP : "127.0.0.1"
+        return "http://\(host):\(port)/api/v1/pairing/request"
     }
 
     var claudeMCPConfigSnippet: String {
@@ -418,18 +441,25 @@ final class BridgeController {
     }
 
     var pairingQRPayload: String {
-        """
-        {"type":"vzrmcp_mcp","version":"1","name":"vzrmcp","url":"\(mcpURLString)","token":"\(authToken)"}
+        guard let session = pairing.activeSession else { return "" }
+        let exp = Int(session.expiresAt.timeIntervalSince1970)
+        return """
+        {"type":"vzrmcp_mcp","version":"2","name":"vzrmcp","url":"\(mcpURLString)","pair_url":"\(pairingEndpointURLString)","pair_id":"\(session.pairID)","token":"\(session.pairSecret)","code":"\(session.code)","expires_at":\(exp)}
         """
     }
 
     var pairingDeepLink: String {
+        guard let session = pairing.activeSession else { return "vzrmcp://pair" }
         var comps = URLComponents()
         comps.scheme = "vzrmcp"
         comps.host = "pair"
         comps.queryItems = [
+            URLQueryItem(name: "v", value: "2"),
             URLQueryItem(name: "url", value: mcpURLString),
-            URLQueryItem(name: "token", value: authToken),
+            URLQueryItem(name: "pair_url", value: pairingEndpointURLString),
+            URLQueryItem(name: "pair_id", value: session.pairID),
+            URLQueryItem(name: "token", value: session.pairSecret),
+            URLQueryItem(name: "code", value: session.code),
             URLQueryItem(name: "name", value: "vzrmcp"),
         ]
         return comps.string ?? "vzrmcp://pair"
@@ -473,6 +503,7 @@ final class BridgeController {
                 await refreshContainerVMs()
                 if isRunning {
                     await refreshApprovals()
+                    await refreshPairing()
                     await refreshLinuxVM()
                 }
             }
@@ -498,7 +529,17 @@ final class BridgeController {
         } else if section == .phone && isRunning {
             Task { @MainActor in await refreshDevices() }
         } else if section == .approvals && isRunning {
-            Task { @MainActor in await refreshApprovals() }
+            Task { @MainActor in
+                await refreshApprovals()
+                await refreshPairing()
+            }
+        } else if section == .connect && isRunning {
+            Task { @MainActor in
+                await refreshPairing()
+                if pairing.activeSession == nil || pairing.activeSession?.isExpired(at: Date()) == true {
+                    await startPairingSession()
+                }
+            }
         }
     }
 
@@ -532,6 +573,36 @@ final class BridgeController {
 
         // 3. VM transitional polling (ONLY during starting/building_image while UI is visible).
         reconcileVMProgressPoller()
+
+        // 4. QR countdown tick ONLY when Connect view is visible with an active pairing session.
+        reconcilePairingCountdown()
+    }
+
+    private func reconcilePairingCountdown() {
+        let needsTick = isRunning
+            && isMainWindowVisible
+            && selectedSection == .connect
+            && pairing.activeSession != nil
+        if needsTick {
+            if pairing.countdownTask == nil {
+                pairing.nowTick = Date()
+                pairing.countdownTask = Task { @MainActor [weak self] in
+                    while !Task.isCancelled {
+                        try? await Task.sleep(for: .seconds(1))
+                        guard let self, self.isRunning, self.isMainWindowVisible, self.selectedSection == .connect else { break }
+                        let now = Date()
+                        self.pairing.nowTick = now
+                        if let sess = self.pairing.activeSession, sess.isExpired(at: now) {
+                            break
+                        }
+                    }
+                    self?.pairing.countdownTask = nil
+                }
+            }
+        } else {
+            pairing.countdownTask?.cancel()
+            pairing.countdownTask = nil
+        }
     }
 
     private func reconcileVMProgressPoller() {
@@ -626,14 +697,14 @@ final class BridgeController {
     }
 
     func rotateToken() {
-        let next = Self.makeToken()
+        let next = SecureTokenStore.makeCSPRNGToken()
         authToken = next
-        UserDefaults.standard.set(next, forKey: "vzrmcp.bridge.token")
-        activity.record(kind: .system, symbol: "key.fill", title: "Rotated Bearer token", detail: "Re-pair clients with the new token")
+        SecureTokenStore.save(next)
+        activity.record(kind: .system, symbol: "key.fill", title: "Rotated internal bridge key", detail: "Restarting bridge daemon")
         if isRunning {
-            scheduleBridgeRestart(reason: "New token generated")
+            scheduleBridgeRestart(reason: "Internal bridge key rotated")
         } else {
-            flashToast("New token generated")
+            flashToast("Internal bridge key rotated")
         }
     }
 
@@ -677,8 +748,9 @@ final class BridgeController {
         let host = bindLAN ? "0.0.0.0" : "127.0.0.1"
         let proc = Process()
         proc.executableURL = binary
-        proc.arguments = ["serve", "--host", host, "--port", "\(port)", "--token", authToken]
+        proc.arguments = ["serve", "--host", host, "--port", "\(port)"]
         var env = ProcessInfo.processInfo.environment
+        env["VZRMCP_AUTH"] = authToken
         env["VZRMCP_VM_MEMORY_MB"] = String(vmStore.memoryMB)
         proc.environment = env
 
@@ -728,6 +800,10 @@ final class BridgeController {
                 self.reconcileBonjour()
                 await self.refreshDevices()
                 await self.refreshApprovals()
+                await self.refreshPairing()
+                if self.selectedSection == .connect && self.pairing.activeSession == nil {
+                    await self.startPairingSession()
+                }
                 await self.refreshLinuxVM()
                 if self.vmStore.vm.screenAvailable && self.isMainWindowVisible && self.selectedSection == .overview {
                     await self.refreshLinuxVMScreen(force: true)
@@ -771,6 +847,7 @@ final class BridgeController {
         isStartingBridge = false
         observedNodes = []
         approvals.clear()
+        pairing.resetTransient()
         vmStore.resetOnStop()
         statusCaption = "Standby"
     }
@@ -806,7 +883,7 @@ final class BridgeController {
             }
         )
         sseClient = client
-        client.start(url: url)
+        client.start(url: url, bearerToken: authToken)
     }
 
     private func stopSSE() {
@@ -831,6 +908,8 @@ final class BridgeController {
         switch topic {
         case "approvals":
             await refreshApprovals()
+        case "pairing":
+            await refreshPairing()
         case "packs":
             await refreshToolPacks()
         case "devices":
@@ -887,7 +966,7 @@ final class BridgeController {
             }
         )
         self.streamClient = client
-        client.start(url: url)
+        client.start(url: url, bearerToken: authToken)
     }
 
     func stopStream() {
@@ -899,11 +978,10 @@ final class BridgeController {
     // MARK: Tool Packs & Mac Workspace Folders
 
     func refreshToolPacks() async {
-        guard isRunning, !packsRefreshInFlight, let url = URL(string: "\(baseURL)/api/v1/packs") else { return }
+        guard isRunning, !packsRefreshInFlight else { return }
         packsRefreshInFlight = true
         defer { packsRefreshInFlight = false }
-        guard let (data, _) = try? await apiSession.data(from: url),
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+        guard let obj = await getJSON("/api/v1/packs") else { return }
         toolPacks.applyPayload(obj)
         if bonjour.isAdvertising {
             bonjour.updatePacks(toolPacks.enabledPackIDs)
@@ -951,12 +1029,11 @@ final class BridgeController {
     // MARK: Devices & Phone Actions
 
     func refreshDevices() async {
-        guard isRunning, !deviceRefreshInFlight, let url = URL(string: "\(baseURL)/api/v1/devices") else { return }
+        guard isRunning, !deviceRefreshInFlight else { return }
         deviceRefreshInFlight = true
         defer { deviceRefreshInFlight = false }
 
-        guard let (data, _) = try? await apiSession.data(from: url),
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+        guard let obj = await getJSON("/api/v1/devices"),
               let list = obj["devices"] as? [[String: Any]] else { return }
 
         let active = obj["active_transport"] as? String ?? ""
@@ -1086,9 +1163,8 @@ final class BridgeController {
     // MARK: Policy Firewall Approvals
 
     func refreshApprovals() async {
-        guard isRunning, let url = URL(string: "\(baseURL)/api/v1/approvals") else { return }
-        guard let (data, _) = try? await apiSession.data(from: url),
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+        guard isRunning else { return }
+        guard let obj = await getJSON("/api/v1/approvals"),
               let list = obj["pending"] as? [[String: Any]] else { return }
 
         let parsed: [PendingApproval] = list.compactMap { t in
@@ -1164,11 +1240,10 @@ final class BridgeController {
     // MARK: Linux VM
 
     func refreshLinuxVM() async {
-        guard isRunning, !vmRefreshInFlight, let url = URL(string: "\(baseURL)/api/v1/vm") else { return }
+        guard isRunning, !vmRefreshInFlight else { return }
         vmRefreshInFlight = true
         defer { vmRefreshInFlight = false }
-        guard let (data, _) = try? await apiSession.data(from: url),
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+        guard let obj = await getJSON("/api/v1/vm") else { return }
         applyLinuxVMPayload(obj)
         reconcileVMProgressPoller()
     }
@@ -1182,6 +1257,7 @@ final class BridgeController {
 
         var req = URLRequest(url: url)
         req.setValue("image/jpeg", forHTTPHeaderField: "Accept")
+        req.setValue("Bearer \(authToken)", forHTTPHeaderField: "Authorization")
         if let etag = vmStore.screenETag, vmStore.screenImage != nil {
             req.setValue(etag, forHTTPHeaderField: "If-None-Match")
         }
@@ -1400,12 +1476,194 @@ final class BridgeController {
         }
     }
 
+    // MARK: Ephemeral QR Pairing & Paired Clients
+
+    func startPairingSession(ttlSecs: Int = 180) async {
+        guard isRunning else { return }
+        guard let obj = await postJSON("/api/v1/pairing/session", body: ["ttl_secs": ttlSecs]),
+              let raw = obj["session"] as? [String: Any],
+              let parsed = parsePairingSession(raw) else {
+            return
+        }
+        pairing.activeSession = parsed
+        pairing.nowTick = Date()
+        reconcilePairingCountdown()
+    }
+
+    func cancelPairingSession() async {
+        guard isRunning else { return }
+        _ = await sendJSON("/api/v1/pairing/session", method: "DELETE", body: nil)
+        pairing.activeSession = nil
+        reconcilePairingCountdown()
+    }
+
+    func refreshPairing() async {
+        guard isRunning else { return }
+        if let obj = await getJSON("/api/v1/pairing/requests") {
+            if let rawSess = obj["active_session"] as? [String: Any],
+               let parsed = parsePairingSession(rawSess) {
+                pairing.activeSession = parsed
+            } else {
+                pairing.activeSession = nil
+            }
+            let rawPending = obj["pending"] as? [[String: Any]] ?? []
+            let parsedPending = rawPending.compactMap(parsePendingPairingRequest)
+            let previousIDs = pairing.seenRequestIDs
+            let newIDs = Set(parsedPending.map(\.id))
+            pairing.pendingRequests = parsedPending
+            pairing.seenRequestIDs = newIDs
+
+            if let active = pairing.activePromptRequest, !newIDs.contains(active.id) {
+                pairing.activePromptRequest = parsedPending.first
+            }
+
+            let arrivals = parsedPending.filter { !previousIDs.contains($0.id) }
+            if let newest = arrivals.first {
+                pairing.activePromptRequest = newest
+                if !NSApp.isActive {
+                    NSApp.requestUserAttention(.criticalRequest)
+                }
+                ApprovalNotifier.shared.notifyPairingRequests(
+                    parsedPending,
+                    appIsActive: NSApp.isActive && isMainWindowVisible
+                )
+            }
+            reconcilePairingCountdown()
+        }
+
+        if let clientsObj = await getJSON("/api/v1/clients"),
+           let rawClients = clientsObj["clients"] as? [[String: Any]] {
+            pairing.pairedClients = rawClients.compactMap(parsePairedClient)
+        }
+    }
+
+    func decidePairing(requestID: String, approve: Bool, allowedPacks: [String]) async {
+        guard isRunning else { return }
+        let body: [String: Any] = [
+            "request_id": requestID,
+            "approve": approve,
+            "allowed_packs": allowedPacks,
+        ]
+        guard let obj = await postJSON("/api/v1/pairing/decide", body: body) else { return }
+        if let err = obj["error"] as? String {
+            flashToast(err)
+            return
+        }
+        if pairing.activePromptRequest?.id == requestID {
+            pairing.activePromptRequest = nil
+        }
+        let clientName = (obj["client"] as? [String: Any])?["name"] as? String ?? "Device"
+        activity.record(
+            kind: .policy,
+            symbol: approve ? "checkmark.shield.fill" : "xmark.shield.fill",
+            title: approve ? "Paired \(clientName)" : "Rejected pairing request",
+            detail: approve ? allowedPacks.joined(separator: " · ") : requestID,
+            outcome: approve ? .approved : .rejected
+        )
+        flashToast(approve ? "Paired \(clientName)" : "Pairing rejected")
+        await refreshPairing()
+    }
+
+    func createManualClient(name: String, allowedPacks: [String]) async -> (client: PairedClientInfo, token: String)? {
+        guard isRunning else { return nil }
+        guard let obj = await postJSON("/api/v1/clients/create", body: [
+            "name": name,
+            "allowed_packs": allowedPacks,
+        ]),
+              obj["ok"] as? Bool == true,
+              let rawClient = obj["client"] as? [String: Any],
+              let client = parsePairedClient(rawClient),
+              let token = obj["token"] as? String else {
+            return nil
+        }
+        activity.record(kind: .system, symbol: "key.fill", title: "Created token for \(client.name)", detail: client.packsSummary)
+        await refreshPairing()
+        return (client, token)
+    }
+
+    func revokeClient(id: String, name: String) async {
+        guard isRunning else { return }
+        _ = await postJSON("/api/v1/clients/revoke", body: ["client_id": id])
+        activity.record(kind: .policy, symbol: "trash.fill", title: "Revoked \(name)", detail: id, outcome: .rejected)
+        flashToast("Revoked \(name)")
+        await refreshPairing()
+    }
+
+    func revokeAllClients() async {
+        guard isRunning else { return }
+        let obj = await postJSON("/api/v1/clients/revoke_all", body: [:])
+        let count = (obj?["revoked_count"] as? NSNumber)?.intValue ?? 0
+        activity.record(kind: .policy, symbol: "trash.fill", title: "Revoked all paired devices", detail: "\(count) removed", outcome: .rejected)
+        flashToast("All paired devices revoked")
+        await refreshPairing()
+    }
+
+    private func parsePairingSession(_ raw: [String: Any]) -> PairingSessionInfo? {
+        guard let pairID = raw["pair_id"] as? String,
+              let secret = raw["pair_secret"] as? String,
+              let code = raw["code"] as? String,
+              let expSecs = (raw["expires_at"] as? NSNumber)?.doubleValue else { return nil }
+        return PairingSessionInfo(
+            pairID: pairID,
+            pairSecret: secret,
+            code: code,
+            expiresAt: Date(timeIntervalSince1970: expSecs),
+            claimed: (raw["claimed"] as? Bool) ?? false
+        )
+    }
+
+    private func parsePendingPairingRequest(_ raw: [String: Any]) -> PendingPairingRequest? {
+        guard let id = raw["request_id"] as? String,
+              let code = raw["verification_code"] as? String else { return nil }
+        let expSecs = (raw["expires_at"] as? NSNumber)?.doubleValue ?? Date().addingTimeInterval(120).timeIntervalSince1970
+        return PendingPairingRequest(
+            id: id,
+            clientName: raw["client_name"] as? String ?? "iOS AI Agent",
+            deviceModel: raw["device_model"] as? String ?? "",
+            appBundleID: raw["app_bundle_id"] as? String ?? "",
+            peerIP: raw["peer_ip"] as? String ?? "",
+            verificationCode: code,
+            legacyMode: (raw["legacy_mode"] as? Bool) ?? false,
+            expiresAt: Date(timeIntervalSince1970: expSecs)
+        )
+    }
+
+    private func parsePairedClient(_ raw: [String: Any]) -> PairedClientInfo? {
+        guard let id = raw["client_id"] as? String,
+              let name = raw["name"] as? String else { return nil }
+        let pairedSecs = (raw["paired_at"] as? NSNumber)?.doubleValue ?? 0
+        let lastSecs = (raw["last_seen_at"] as? NSNumber)?.doubleValue ?? 0
+        return PairedClientInfo(
+            id: id,
+            name: name,
+            deviceModel: raw["device_model"] as? String ?? "",
+            appBundleID: raw["app_bundle_id"] as? String ?? "",
+            tokenPrefix: raw["token_prefix"] as? String ?? "vzc_…",
+            allowedPacks: raw["allowed_packs"] as? [String] ?? [],
+            pairedFromIP: raw["paired_from_ip"] as? String ?? "",
+            pairedAt: Date(timeIntervalSince1970: pairedSecs),
+            lastSeenAt: lastSecs > 0 ? Date(timeIntervalSince1970: lastSecs) : nil,
+            lastSeenIP: raw["last_seen_ip"] as? String ?? ""
+        )
+    }
+
+    private func getJSON(_ path: String) async -> [String: Any]? {
+        await sendJSON(path, method: "GET", body: nil)
+    }
+
     private func postJSON(_ path: String, body: [String: Any]) async -> [String: Any]? {
+        await sendJSON(path, method: "POST", body: body)
+    }
+
+    private func sendJSON(_ path: String, method: String, body: [String: Any]?) async -> [String: Any]? {
         guard isRunning, let url = URL(string: "\(baseURL)\(path)") else { return nil }
         var req = URLRequest(url: url)
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        req.httpMethod = method
+        req.setValue("Bearer \(authToken)", forHTTPHeaderField: "Authorization")
+        if let body {
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        }
         guard let (data, _) = try? await apiSession.data(for: req),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return nil
@@ -1453,7 +1711,7 @@ final class BridgeController {
     }
 
     private static func makeToken() -> String {
-        "vz-\(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(16).lowercased())"
+        SecureTokenStore.makeCSPRNGToken()
     }
 
     private static func detectLocalIP() -> String {

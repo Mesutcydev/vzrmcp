@@ -50,6 +50,121 @@ public actor LocalMCPClient {
         )
     }
 
+    // MARK: - Pairing Handshake (v2 Approval Prompt Flow)
+
+    /// Completes the vzrmcp v2 ephemeral QR pairing handshake with human approval on the Mac.
+    /// For legacy/manual payloads without `pairURL`, returns the client directly without polling.
+    public static func completePairing(
+        from payload: MCPPairingPayload,
+        clientName: String = "LocalMCPKit",
+        deviceModel: String = "",
+        appBundleID: String = "",
+        sessionConfiguration: URLSessionConfiguration = .ephemeral,
+        timeoutSeconds: TimeInterval = 120,
+        onAwaitingApproval: (@Sendable (String) -> Void)? = nil
+    ) async throws -> (MCPPairingPayload, LocalMCPClient) {
+        guard payload.requiresPairingHandshake,
+              let pairURL = payload.pairURL,
+              let pairID = payload.pairID,
+              let pairSecret = payload.bearerToken else {
+            let client = LocalMCPClient(
+                pairing: payload,
+                clientName: clientName,
+                sessionConfiguration: sessionConfiguration
+            )
+            return (payload, client)
+        }
+
+        sessionConfiguration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        sessionConfiguration.urlCache = nil
+        if sessionConfiguration.timeoutIntervalForRequest <= 0 {
+            sessionConfiguration.timeoutIntervalForRequest = 30
+        }
+        let session = URLSession(configuration: sessionConfiguration)
+        let encoder = JSONEncoder()
+        let decoder = JSONDecoder()
+
+        // 1. Submit pairing request to trigger approval modal on the Mac.
+        let reqBody: [String: MCPJSONValue] = [
+            "pair_id": .string(pairID),
+            "pair_secret": .string(pairSecret),
+            "client_name": .string(clientName),
+            "device_model": .string(deviceModel),
+            "app_bundle_id": .string(appBundleID),
+        ]
+        var req = URLRequest(url: pairURL)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try encoder.encode(reqBody)
+
+        let (startData, startResp) = try await session.data(for: req)
+        guard let startHTTP = startResp as? HTTPURLResponse else {
+            throw MCPClientError.invalidResponse
+        }
+        guard (200...299).contains(startHTTP.statusCode) else {
+            if let errObj = try? decoder.decode([String: MCPJSONValue].self, from: startData),
+               let msg = errObj["error"]?.stringValue {
+                throw MCPClientError.pairingFailed(msg)
+            }
+            throw MCPClientError.httpStatus(startHTTP.statusCode, String(data: startData, encoding: .utf8) ?? "")
+        }
+
+        let startObj = try decoder.decode([String: MCPJSONValue].self, from: startData)
+        guard let requestID = startObj["request_id"]?.stringValue,
+              let pollSecret = startObj["poll_secret"]?.stringValue else {
+            throw MCPClientError.decodingFailed("Missing request_id or poll_secret in pairing response.")
+        }
+        let code = startObj["verification_code"]?.stringValue ?? payload.verificationCode ?? ""
+        onAwaitingApproval?(code)
+
+        // 2. Long-poll `/api/v1/pairing/poll` until approved, rejected, or expired.
+        let pollURL = payload.endpoint.baseURL.appendingPathComponent("api/v1/pairing/poll")
+        let deadline = Date().addingTimeInterval(timeoutSeconds)
+        while Date() < deadline {
+            var pollReq = URLRequest(url: pollURL)
+            pollReq.httpMethod = "POST"
+            pollReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            pollReq.httpBody = try encoder.encode([
+                "request_id": MCPJSONValue.string(requestID),
+                "poll_secret": MCPJSONValue.string(pollSecret),
+            ])
+            let (pollData, pollResp) = try await session.data(for: pollReq)
+            guard let pollHTTP = pollResp as? HTTPURLResponse else {
+                throw MCPClientError.invalidResponse
+            }
+            let pollObj = (try? decoder.decode([String: MCPJSONValue].self, from: pollData)) ?? [:]
+            let status = pollObj["status"]?.stringValue ?? ""
+
+            switch status {
+            case "approved":
+                guard let issuedToken = pollObj["token"]?.stringValue, !issuedToken.isEmpty else {
+                    throw MCPClientError.pairingFailed("Approved response did not contain a client token.")
+                }
+                let approvedPayload = MCPPairingPayload(name: payload.name, url: payload.url, bearerToken: issuedToken)
+                let client = LocalMCPClient(
+                    pairing: approvedPayload,
+                    clientName: clientName,
+                    sessionConfiguration: sessionConfiguration
+                )
+                return (approvedPayload, client)
+            case "rejected":
+                throw MCPClientError.pairingRejected
+            case "expired":
+                throw MCPClientError.pairingExpired
+            case "pending_approval":
+                if pollHTTP.statusCode >= 400 {
+                    throw MCPClientError.httpStatus(pollHTTP.statusCode, pollObj["error"]?.stringValue ?? "")
+                }
+                try? await Task.sleep(for: .milliseconds(250))
+            default:
+                if pollHTTP.statusCode == 403 { throw MCPClientError.pairingRejected }
+                if pollHTTP.statusCode == 410 { throw MCPClientError.pairingExpired }
+                throw MCPClientError.pairingFailed(pollObj["error"]?.stringValue ?? "Unexpected pairing status.")
+            }
+        }
+        throw MCPClientError.pairingExpired
+    }
+
     // MARK: - Handshake
 
     @discardableResult

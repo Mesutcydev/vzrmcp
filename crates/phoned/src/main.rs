@@ -11,6 +11,7 @@ mod linux_vm;
 mod mac_tools;
 mod mcp;
 mod packs;
+mod pairing;
 mod transports;
 mod web_tools;
 
@@ -61,6 +62,11 @@ fn main() {
                     }
                     _ => i += 1,
                 }
+            }
+            let is_loopback_bind = matches!(host.as_str(), "127.0.0.1" | "::1" | "localhost");
+            if !is_loopback_bind && token.is_none() {
+                eprintln!("Refusing to bind non-loopback host '{host}' without VZRMCP_AUTH / --token.");
+                std::process::exit(1);
             }
             eprintln!("Active transport: {}", controller.active_kind().as_str());
             if let Err(e) = http::serve_http(&host, port, token, controller) {

@@ -67,6 +67,7 @@ use phonecore::transport::{DeviceDescriptor, DeviceTransport, FrameSlot};
 use crate::linux_vm::LinuxVmHost;
 use crate::mac_tools;
 use crate::packs::{default_config_path, HubConfig, ToolPackId};
+use crate::pairing::{AuthOutcome, LegacyClaimOutcome, PairingManager, DEFAULT_SESSION_TTL_SECS};
 use crate::web_tools;
 
 
@@ -138,6 +139,7 @@ pub struct DaemonController {
     recipes_lock: Mutex<()>,
     config_path: PathBuf,
     hub_config: Mutex<HubConfig>,
+    pairing: Mutex<PairingManager>,
     preview_cache: Mutex<Option<CachedPreview>>,
     preview_capture_lock: Mutex<()>,
     preview_overlay: Mutex<Option<PreviewOverlay>>,
@@ -263,6 +265,7 @@ impl DaemonController {
             initial.unwrap_or(ActiveTransportKind::VirtualDemo),
             default_recipes_path(),
             default_config_path(),
+            PairingManager::default_clients_path(),
         )
     }
 
@@ -272,10 +275,12 @@ impl DaemonController {
             .and_then(|s| s.to_str())
             .unwrap_or("vzrmcp");
         let config_path = recipes_path.with_file_name(format!("{stem}.config.json"));
+        let clients_path = recipes_path.with_file_name(format!("{stem}.clients.json"));
         let ctrl = Self::build(
             initial.unwrap_or(ActiveTransportKind::VirtualDemo),
             recipes_path,
             config_path,
+            clients_path,
         );
         if initial.is_none() {
             ctrl.detect_best_transport();
@@ -283,12 +288,18 @@ impl DaemonController {
         ctrl
     }
 
-    fn build(chosen: ActiveTransportKind, recipes_path: PathBuf, config_path: PathBuf) -> Self {
+    fn build(
+        chosen: ActiveTransportKind,
+        recipes_path: PathBuf,
+        config_path: PathBuf,
+        clients_path: PathBuf,
+    ) -> Self {
         let events = Arc::new(EventBus::new());
         let vm = Arc::new(LinuxVmHost::new());
         let bus = Arc::clone(&events);
         vm.set_on_change(Arc::new(move |topic| bus.publish(topic)));
         let hub_config = HubConfig::load_or_default(&config_path);
+        let pairing = PairingManager::load_or_default(clients_path);
         Self {
             mirror: ContinuityMirrorTransport::new(),
             simctl: SimCtlTransport::new(),
@@ -301,6 +312,7 @@ impl DaemonController {
             recipes_lock: Mutex::new(()),
             config_path,
             hub_config: Mutex::new(hub_config),
+            pairing: Mutex::new(pairing),
             preview_cache: Mutex::new(None),
             preview_capture_lock: Mutex::new(()),
             preview_overlay: Mutex::new(None),
@@ -872,7 +884,12 @@ impl DaemonController {
         lock_unpoison(&self.hub_config).to_status_json(&all_tools)
     }
 
+    #[cfg(test)]
     pub fn enabled_mcp_tool_definitions(&self) -> JsonValue {
+        self.enabled_mcp_tool_definitions_for(None)
+    }
+
+    pub fn enabled_mcp_tool_definitions_for(&self, allowed_packs: Option<&[String]>) -> JsonValue {
         let all_defs = mcp_tool_definitions();
         let cfg = lock_unpoison(&self.hub_config);
         let filtered: Vec<JsonValue> = all_defs
@@ -881,14 +898,224 @@ impl DaemonController {
             .into_iter()
             .flatten()
             .filter(|tool| {
-                tool.get("name")
-                    .and_then(|v| v.as_str())
-                    .map(|name| cfg.is_tool_enabled(name))
-                    .unwrap_or(false)
+                let Some(name) = tool.get("name").and_then(|v| v.as_str()) else {
+                    return false;
+                };
+                if !cfg.is_tool_enabled(name) {
+                    return false;
+                }
+                if let Some(client_packs) = allowed_packs {
+                    if let Some(pack) = ToolPackId::pack_for_tool(name) {
+                        return client_packs.iter().any(|p| p == pack.as_str());
+                    }
+                }
+                true
             })
             .cloned()
             .collect();
         JsonValue::object(vec![("tools", JsonValue::Array(filtered))])
+    }
+
+    // MARK: - Pairing & Client Management
+
+    pub fn authenticate_bearer(
+        &self,
+        raw_token: &str,
+        admin_token: Option<&str>,
+        peer_ip: &str,
+    ) -> AuthOutcome {
+        lock_unpoison(&self.pairing).authenticate_token(raw_token, admin_token, peer_ip)
+    }
+
+    pub fn start_pairing_session(&self, ttl_secs: Option<u64>) -> JsonValue {
+        let res = lock_unpoison(&self.pairing).start_session(ttl_secs.unwrap_or(DEFAULT_SESSION_TTL_SECS));
+        match res {
+            Ok(session) => {
+                self.events.publish("pairing");
+                JsonValue::object(vec![
+                    ("ok", JsonValue::Bool(true)),
+                    ("session", session.to_json()),
+                ])
+            }
+            Err(e) => JsonValue::object(vec![("ok", JsonValue::Bool(false)), ("error", JsonValue::String(e))]),
+        }
+    }
+
+    pub fn cancel_pairing_session(&self) -> JsonValue {
+        lock_unpoison(&self.pairing).cancel_session();
+        self.events.publish("pairing");
+        JsonValue::object(vec![("ok", JsonValue::Bool(true))])
+    }
+
+    pub fn pairing_requests_json(&self) -> JsonValue {
+        let mut mgr = lock_unpoison(&self.pairing);
+        let active = mgr.active_session().map(|s| s.to_json());
+        let pending: Vec<JsonValue> = mgr
+            .pending_requests()
+            .into_iter()
+            .map(|r| r.to_admin_json())
+            .collect();
+        JsonValue::object(vec![
+            ("ok", JsonValue::Bool(true)),
+            ("active_session", active.unwrap_or(JsonValue::Null)),
+            ("pending", JsonValue::Array(pending)),
+        ])
+    }
+
+    pub fn submit_pairing_request(&self, args: &JsonValue, peer_ip: &str) -> JsonValue {
+        let pair_id = args.get("pair_id").and_then(|v| v.as_str()).unwrap_or("");
+        let pair_secret = args.get("pair_secret").and_then(|v| v.as_str()).unwrap_or("");
+        let client_name = args.get("client_name").and_then(|v| v.as_str()).unwrap_or("");
+        let device_model = args.get("device_model").and_then(|v| v.as_str()).unwrap_or("");
+        let app_bundle_id = args.get("app_bundle_id").and_then(|v| v.as_str()).unwrap_or("");
+        let res = lock_unpoison(&self.pairing).submit_pairing_request(
+            pair_id,
+            pair_secret,
+            client_name,
+            device_model,
+            app_bundle_id,
+            peer_ip,
+        );
+        match res {
+            Ok(val) => {
+                self.events.publish("pairing");
+                val
+            }
+            Err(e) => JsonValue::object(vec![
+                ("ok", JsonValue::Bool(false)),
+                ("error", JsonValue::String(e)),
+            ]),
+        }
+    }
+
+    pub fn claim_legacy_pairing(&self, pair_secret: &str, client_name: &str, peer_ip: &str) -> LegacyClaimOutcome {
+        let out = lock_unpoison(&self.pairing).claim_legacy_pairing(pair_secret, client_name, peer_ip);
+        if matches!(out, LegacyClaimOutcome::Pending { .. }) {
+            self.events.publish("pairing");
+        }
+        out
+    }
+
+    pub fn pairing_request_status(&self, request_id: &str) -> Option<String> {
+        lock_unpoison(&self.pairing).request_status_by_id(request_id)
+    }
+
+    pub fn poll_pairing_request(&self, args: &JsonValue) -> JsonValue {
+        let request_id = args.get("request_id").and_then(|v| v.as_str()).unwrap_or("");
+        let poll_secret = args.get("poll_secret").and_then(|v| v.as_str()).unwrap_or("");
+        lock_unpoison(&self.pairing).poll_request(request_id, poll_secret)
+    }
+
+    pub fn decide_pairing_request(&self, args: &JsonValue) -> JsonValue {
+        let request_id = args.get("request_id").and_then(|v| v.as_str()).unwrap_or("");
+        let approve = args.get("approve").and_then(|v| v.as_bool()).unwrap_or(false);
+        let requested_packs: Vec<String> = args
+            .get("allowed_packs")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let default_packs: Vec<String> = lock_unpoison(&self.hub_config)
+            .enabled_pack_ids()
+            .into_iter()
+            .map(|s| s.to_string())
+            .collect();
+        let res = lock_unpoison(&self.pairing).decide_request(
+            request_id,
+            approve,
+            &requested_packs,
+            &default_packs,
+        );
+        match res {
+            Ok(val) => {
+                self.events.publish("pairing");
+                val
+            }
+            Err(e) => JsonValue::object(vec![
+                ("ok", JsonValue::Bool(false)),
+                ("error", JsonValue::String(e)),
+            ]),
+        }
+    }
+
+    pub fn list_clients_json(&self) -> JsonValue {
+        let clients: Vec<JsonValue> = lock_unpoison(&self.pairing)
+            .list_clients()
+            .into_iter()
+            .map(|c| c.to_json())
+            .collect();
+        JsonValue::object(vec![
+            ("ok", JsonValue::Bool(true)),
+            ("clients", JsonValue::Array(clients)),
+        ])
+    }
+
+    pub fn create_manual_client(&self, args: &JsonValue) -> JsonValue {
+        let name = args.get("name").and_then(|v| v.as_str()).unwrap_or("Manual MCP Client");
+        let requested_packs: Vec<String> = args
+            .get("allowed_packs")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let default_packs: Vec<String> = lock_unpoison(&self.hub_config)
+            .enabled_pack_ids()
+            .into_iter()
+            .map(|s| s.to_string())
+            .collect();
+        match lock_unpoison(&self.pairing).create_manual_client(name, &requested_packs, &default_packs) {
+            Ok((client, token)) => {
+                self.events.publish("pairing");
+                JsonValue::object(vec![
+                    ("ok", JsonValue::Bool(true)),
+                    ("client", client.to_json()),
+                    ("token", JsonValue::String(token)),
+                ])
+            }
+            Err(e) => JsonValue::object(vec![
+                ("ok", JsonValue::Bool(false)),
+                ("error", JsonValue::String(e)),
+            ]),
+        }
+    }
+
+    pub fn revoke_client(&self, args: &JsonValue) -> JsonValue {
+        let client_id = args.get("client_id").and_then(|v| v.as_str()).unwrap_or("");
+        match lock_unpoison(&self.pairing).revoke_client(client_id) {
+            Ok(removed) => {
+                self.events.publish("pairing");
+                JsonValue::object(vec![
+                    ("ok", JsonValue::Bool(true)),
+                    ("removed", JsonValue::Bool(removed)),
+                ])
+            }
+            Err(e) => JsonValue::object(vec![
+                ("ok", JsonValue::Bool(false)),
+                ("error", JsonValue::String(e)),
+            ]),
+        }
+    }
+
+    pub fn revoke_all_clients(&self) -> JsonValue {
+        match lock_unpoison(&self.pairing).revoke_all_clients() {
+            Ok(count) => {
+                self.events.publish("pairing");
+                JsonValue::object(vec![
+                    ("ok", JsonValue::Bool(true)),
+                    ("revoked_count", JsonValue::Number(count as f64)),
+                ])
+            }
+            Err(e) => JsonValue::object(vec![
+                ("ok", JsonValue::Bool(false)),
+                ("error", JsonValue::String(e)),
+            ]),
+        }
     }
 
     pub fn discovery_json(&self, auth_required: bool) -> JsonValue {
@@ -921,6 +1148,8 @@ impl DaemonController {
                 ]),
             ),
             ("auth_required", JsonValue::Bool(auth_required)),
+            ("pairing_version", JsonValue::Number(2.0)),
+            ("pairing_endpoint", JsonValue::String("/api/v1/pairing/request".into())),
             (
                 "enabled_packs",
                 JsonValue::Array(
@@ -1128,7 +1357,12 @@ impl DaemonController {
         }
     }
 
+    #[cfg(test)]
     pub fn handle_vezir_envelope(&self, req: &JsonValue) -> JsonValue {
+        self.handle_vezir_envelope_scoped(req, None)
+    }
+
+    pub fn handle_vezir_envelope_scoped(&self, req: &JsonValue, allowed_packs: Option<&[String]>) -> JsonValue {
         let kind = req.get("type").and_then(|v| v.as_str()).unwrap_or("");
         let id = req
             .get("id")
@@ -1153,7 +1387,7 @@ impl DaemonController {
                 kind: "tools_list".into(),
                 request_id: id,
                 risk_level: RiskTier::SafeRead,
-                payload: self.enabled_mcp_tool_definitions(),
+                payload: self.enabled_mcp_tool_definitions_for(allowed_packs),
             }
             .to_json(),
             "tool_call" => {
@@ -1167,7 +1401,7 @@ impl DaemonController {
                     .and_then(|p| p.get("arguments"))
                     .cloned()
                     .unwrap_or(JsonValue::object(vec![]));
-                let result = self.call_tool(tool_name, &args);
+                let result = self.call_tool_scoped(tool_name, &args, allowed_packs);
                 VezirEnvelope {
                     version: "1.0".into(),
                     kind: "tool_result".into(),
@@ -1191,7 +1425,12 @@ impl DaemonController {
         }
     }
 
+    #[cfg(test)]
     pub fn call_tool(&self, name: &str, args: &JsonValue) -> JsonValue {
+        self.call_tool_scoped(name, args, None)
+    }
+
+    pub fn call_tool_scoped(&self, name: &str, args: &JsonValue, allowed_packs: Option<&[String]>) -> JsonValue {
         if let Some(pack) = ToolPackId::pack_for_tool(name) {
             if !lock_unpoison(&self.hub_config).is_pack_enabled(pack) {
                 return JsonValue::object(vec![(
@@ -1201,6 +1440,17 @@ impl DaemonController {
                         pack.as_str()
                     )),
                 )]);
+            }
+            if let Some(client_packs) = allowed_packs {
+                if !client_packs.iter().any(|p| p == pack.as_str()) {
+                    return JsonValue::object(vec![(
+                        "error",
+                        JsonValue::String(format!(
+                            "This paired client is not authorized for tool pack '{}'.",
+                            pack.as_str()
+                        )),
+                    )]);
+                }
             }
         }
         match name {
@@ -1257,11 +1507,12 @@ impl DaemonController {
                     Err(e) => JsonValue::object(vec![("error", JsonValue::String(e))]),
                 }
             }
-            "phone_approve" => {
-                let tid = args.get("ticket_id").and_then(|v| v.as_str()).unwrap_or("");
-                let approve = args.get("approve").and_then(|v| v.as_bool()).unwrap_or(false);
-                self.decide_approval(tid, approve)
-            }
+            "phone_approve" => JsonValue::object(vec![(
+                "error",
+                JsonValue::String(
+                    "Policy approvals cannot be self-approved by agents over MCP. Approve or reject the request directly in vzrmcp on your Mac.".into(),
+                ),
+            )]),
             "phone_policy_status" => self.list_pending_approvals(),
             "phone_task" => self.run_task(args),
             "vm_status" => self.vm_status(),
@@ -2489,17 +2740,6 @@ pub fn mcp_tool_definitions() -> JsonValue {
                 vec!["name"],
             ),
             tool(
-                "phone_approve",
-                "Approve or reject a pending high/medium-risk Policy Firewall ticket.",
-                false,
-                true,
-                vec![
-                    ("ticket_id", prop("string", "Pending approval ticket ID")),
-                    ("approve", prop("boolean", "true to approve, false to reject")),
-                ],
-                vec!["ticket_id", "approve"],
-            ),
-            tool(
                 "phone_policy_status",
                 "List pending Policy Firewall approval tickets.",
                 true,
@@ -2787,6 +3027,14 @@ pub fn mcp_tool_definitions() -> JsonValue {
 }
 
 pub fn handle_mcp_jsonrpc(controller: &DaemonController, msg: &JsonValue) -> Option<JsonValue> {
+    handle_mcp_jsonrpc_scoped(controller, msg, None)
+}
+
+pub fn handle_mcp_jsonrpc_scoped(
+    controller: &DaemonController,
+    msg: &JsonValue,
+    allowed_packs: Option<&[String]>,
+) -> Option<JsonValue> {
     let req_id = msg.get("id")?.clone();
     let method = msg.get("method").and_then(|v| v.as_str()).unwrap_or("");
 
@@ -2821,7 +3069,7 @@ pub fn handle_mcp_jsonrpc(controller: &DaemonController, msg: &JsonValue) -> Opt
             ])
         }
         "ping" => JsonValue::object(vec![]),
-        "tools/list" => controller.enabled_mcp_tool_definitions(),
+        "tools/list" => controller.enabled_mcp_tool_definitions_for(allowed_packs),
         "tools/call" => {
             let params = msg.get("params");
             let name = params
@@ -2832,7 +3080,7 @@ pub fn handle_mcp_jsonrpc(controller: &DaemonController, msg: &JsonValue) -> Opt
                 .and_then(|p| p.get("arguments"))
                 .cloned()
                 .unwrap_or(JsonValue::object(vec![]));
-            let payload = controller.call_tool(name, &args);
+            let payload = controller.call_tool_scoped(name, &args, allowed_packs);
             let is_err = payload.get("error").is_some();
             let mut result = vec![
                 ("isError", JsonValue::Bool(is_err)),
@@ -3095,6 +3343,13 @@ mod preview_tests {
         let done = ctrl.call_tool("mac_write_file", &write_approved);
         assert_eq!(done.get("executed").and_then(|v| v.as_bool()), Some(true));
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "approved content");
+
+        // Verify phone_approve is NOT listed and CANNOT be called over MCP.
+        let self_approve = ctrl.call_tool(
+            "phone_approve",
+            &json::parse(r#"{"ticket_id":"appr-fake","approve":true}"#).unwrap(),
+        );
+        assert!(self_approve.get("error").is_some(), "phone_approve must be blocked");
 
         let _ = std::fs::remove_file(&tmp_recipes);
         let _ = std::fs::remove_file(&tmp_cfg);
