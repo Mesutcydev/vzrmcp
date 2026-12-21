@@ -133,7 +133,9 @@ struct OverviewVMView: View {
             }
         }
         .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
         }
+        .background(VZ.Palette.ground)
         .navigationTitle("Linux VM")
         .navigationSubtitle(vm.isRunning ? vm.pageLabel : vm.stateLabel)
         .toolbar {

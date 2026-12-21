@@ -79,6 +79,8 @@ struct ApprovalsView: View {
             }
         }
         .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
+        .background(VZ.Palette.ground)
         .navigationTitle("Approvals")
         .navigationSubtitle(approvals.pending.isEmpty ? "Nothing waiting" : "\(approvals.pending.count) waiting")
     }

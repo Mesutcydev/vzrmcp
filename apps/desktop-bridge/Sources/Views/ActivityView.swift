@@ -111,6 +111,7 @@ struct ActivityView: View {
             }
         }
         .searchable(text: $query, placement: .toolbar, prompt: mode == .events ? "Filter events" : "Filter logs")
+        .background(VZ.Palette.ground)
         .navigationTitle("Activity")
         .navigationSubtitle(mode == .events ? "\(filteredEvents.count) events" : "\(filteredLogs.count) lines")
     }

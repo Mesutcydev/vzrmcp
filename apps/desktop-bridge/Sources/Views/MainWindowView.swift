@@ -70,6 +70,8 @@ struct MainWindowView: View {
             SidebarListView(
                 selection: selectionBinding,
                 enabledToolCount: controller.toolPacks.totalEnabledTools,
+                packStates: controller.toolPacks.packs.map(\.enabled),
+                appVersion: controller.appVersion,
                 pendingApprovalCount: controller.approvals.pending.count,
                 vmRunning: controller.vmStore.vm.isRunning,
                 isBridgeRunning: controller.isRunning,
@@ -106,7 +108,7 @@ struct MainWindowView: View {
                         systemImage: controller.isRunning ? "stop.circle.fill" : "play.circle.fill"
                     )
                 }
-                .tint(controller.isRunning ? .green : .accentColor)
+                .tint(controller.isRunning ? VZ.Palette.ledGreen : VZ.Palette.beacon)
                 .help(controller.isRunning ? "Stop phoned daemon (:\(controller.port))" : "Start phoned daemon")
 
                 SettingsLink {
@@ -144,6 +146,8 @@ struct MainWindowView: View {
 private struct SidebarListView: View {
     @Binding var selection: SidebarSection?
     let enabledToolCount: Int
+    let packStates: [Bool]
+    let appVersion: String
     let pendingApprovalCount: Int
     let vmRunning: Bool
     let isBridgeRunning: Bool
@@ -167,20 +171,52 @@ private struct SidebarListView: View {
             }
         }
         .listStyle(.sidebar)
-        .safeAreaInset(edge: .bottom) {
+        .safeAreaInset(edge: .top) {
             VStack(spacing: 0) {
-                Divider()
-                HStack(spacing: 7) {
-                    Circle()
-                        .fill(isBridgeRunning ? Color.green : Color.secondary.opacity(0.5))
-                        .frame(width: 8, height: 8)
-                    Text(verbatim: isBridgeRunning ? "Bridge :\(port)" : "Bridge Offline")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                HStack(spacing: VZ.Space.sm) {
+                    DotLogoTile(size: 26)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("vzrmcp")
+                            .font(.callout.weight(.semibold))
+                            .foregroundStyle(VZ.Palette.ink)
+                        FieldPrint(text: "v\(appVersion)", color: VZ.Palette.inkTertiary, size: 9)
+                    }
                     Spacer()
                 }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                DotRule(color: VZ.Palette.hairlineStrong)
+                    .padding(.horizontal, 12)
+            }
+        }
+        .safeAreaInset(edge: .bottom) {
+            VStack(spacing: 0) {
+                DotRule(color: VZ.Palette.hairlineStrong)
+                    .padding(.horizontal, 12)
+                HStack(spacing: 7) {
+                    DotLED(
+                        color: isBridgeRunning ? VZ.Palette.ledGreen : VZ.Palette.ledOff,
+                        lit: isBridgeRunning,
+                        size: 7
+                    )
+                    Text(verbatim: isBridgeRunning ? ":\(String(port))" : "OFFLINE")
+                        .font(VZ.Font.silkscreen)
+                        .foregroundStyle(isBridgeRunning ? VZ.Palette.inkSecondary : VZ.Palette.inkTertiary)
+                    Spacer()
+                    HStack(spacing: 4) {
+                        let states = packStates.isEmpty ? [false, false, false, false] : packStates
+                        ForEach(Array(states.prefix(4).enumerated()), id: \.offset) { _, on in
+                            DotLED(
+                                color: on && isBridgeRunning ? VZ.Palette.beacon : VZ.Palette.ledOff,
+                                lit: on && isBridgeRunning,
+                                size: 5
+                            )
+                        }
+                    }
+                    .help("Active tool packs")
+                }
                 .padding(.horizontal, 14)
-                .padding(.vertical, 9)
+                .padding(.vertical, 10)
             }
         }
     }

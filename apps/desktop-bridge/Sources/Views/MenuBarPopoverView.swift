@@ -13,21 +13,22 @@ struct MenuBarPopoverView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             // Header
-            HStack(spacing: 8) {
-                Image(systemName: controller.isRunning ? "antenna.radiowaves.left.and.right" : "antenna.radiowaves.left.and.right.slash")
-                    .foregroundStyle(controller.isRunning ? .green : .secondary)
-                    .font(.headline)
+            HStack(spacing: 10) {
+                DotLogoTile(size: 28)
                 VStack(alignment: .leading, spacing: 1) {
                     Text("vzrmcp")
                         .font(.headline)
-                    Text(verbatim: controller.isRunning ? "Listening on :\(controller.port)" : "Standby")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    HStack(spacing: 5) {
+                        DotLED(color: controller.isRunning ? VZ.Palette.ledGreen : VZ.Palette.ledOff, lit: controller.isRunning, size: 5)
+                        Text(verbatim: controller.isRunning ? "LISTENING :\(String(controller.port))" : "STANDBY")
+                            .font(VZ.Font.silkscreen)
+                            .foregroundStyle(VZ.Palette.inkSecondary)
+                    }
                 }
                 Spacer()
                 StatusBadge(
-                    text: controller.isRunning ? "Running" : "Stopped",
-                    tint: controller.isRunning ? .green : .secondary
+                    text: controller.isRunning ? "On" : "Off",
+                    status: controller.isRunning ? .success : .neutral
                 )
             }
             .padding(.horizontal, 14)
@@ -63,10 +64,12 @@ struct MenuBarPopoverView: View {
                 .buttonStyle(.plain)
             }
 
-            Divider()
+            DotRule(color: VZ.Palette.hairlineStrong)
+                .padding(.horizontal, 14)
 
             // Quick switches
-            VStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 10) {
+                FieldPrint(text: "Controls", color: VZ.Palette.inkTertiary, size: 9.5)
                 HStack {
                     Label("Bridge Server", systemImage: "power")
                         .font(.callout)
@@ -80,6 +83,7 @@ struct MenuBarPopoverView: View {
                     )
                     .labelsHidden()
                     .toggleStyle(.switch)
+                    .tint(VZ.Palette.beacon)
                     .controlSize(.small)
                 }
 
@@ -96,20 +100,20 @@ struct MenuBarPopoverView: View {
                     )
                     .labelsHidden()
                     .toggleStyle(.switch)
+                    .tint(VZ.Palette.beacon)
                     .controlSize(.small)
                 }
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
 
-            Divider()
+            DotRule(color: VZ.Palette.hairlineStrong)
+                .padding(.horizontal, 14)
 
             // Local VMs section
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
-                    Text("Virtual Machines")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
+                    FieldPrint(text: "Virtual Machines", color: VZ.Palette.inkTertiary, size: 9.5)
                     Spacer()
                     Button("Refresh", systemImage: "arrow.clockwise") {
                         Task { await controller.refreshContainerVMs() }
