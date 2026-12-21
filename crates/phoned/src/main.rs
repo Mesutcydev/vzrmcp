@@ -1,4 +1,4 @@
-//! vzrmcp host daemon (`phoned` v0.9.0).
+//! vzrmcp host daemon (`phoned` v1.0.0).
 //!
 //! Commands:
 //!   phoned serve [--host 127.0.0.1] [--port 7740] [--token <secret>] [--transport auto|mirror|simctl|coredevice|demo]
@@ -8,8 +8,11 @@
 
 mod http;
 mod linux_vm;
+mod mac_tools;
 mod mcp;
+mod packs;
 mod transports;
+mod web_tools;
 
 use std::env;
 use std::sync::Arc;
@@ -78,8 +81,9 @@ fn main() {
         }
         "doctor" => {
             let controller = Arc::new(DaemonController::new(initial_transport));
-            println!("vzrmcp Host Doctor (v0.9.0)");
+            println!("vzrmcp Host Doctor (v1.0.0)");
             println!("  Active transport   : {}", controller.active_kind().as_str());
+            println!("  Enabled packs      : {}", controller.enabled_pack_ids().join(", "));
             println!("  Continuity adapter : {}", transports::find_continuity_adapter().map(|p| p.display().to_string()).unwrap_or_else(|| "not found".into()));
             println!("  iPhone Mirroring   : {}", if transports::ContinuityMirrorTransport::is_window_visible() { "visible (LIVE)" } else { "not open" });
             println!("  CoreDevice phones  : {}", transports::discover_coredevice_phones().len());
@@ -88,7 +92,7 @@ fn main() {
             println!("  PII Redactor       : active (OTP, Luhn cards, API secrets, emails, secure fields)");
         }
         _ => {
-            println!("vzrmcp Host Daemon (phoned v0.9.0)");
+            println!("vzrmcp Host Daemon (phoned v1.0.0)");
             println!("Usage:");
             println!("  phoned serve [--host 127.0.0.1] [--port 7740] [--token <secret>] [--transport auto|mirror|simctl|coredevice|demo]");
             println!("  phoned mcp [--transport auto|mirror|simctl|coredevice|demo]");

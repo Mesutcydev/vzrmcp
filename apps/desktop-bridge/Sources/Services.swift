@@ -324,3 +324,100 @@ final class ApprovalNotifier {
         }
     }
 }
+
+// MARK: - Bonjour / mDNS Service Advertiser (_mcp._tcp)
+
+enum BonjourState: Equatable {
+    case off
+    case starting
+    case advertising
+    case failed(String)
+
+    var isAdvertising: Bool {
+        if case .advertising = self { return true }
+        return false
+    }
+}
+
+@MainActor
+final class BonjourAdvertiser: NSObject, NetServiceDelegate {
+    private var service: NetService?
+    private var currentPort: Int = 7740
+    private var currentPacks: [String] = []
+    var onStateChanged: ((BonjourState) -> Void)?
+
+    private(set) var state: BonjourState = .off {
+        didSet {
+            if oldValue != state {
+                onStateChanged?(state)
+            }
+        }
+    }
+
+    var isAdvertising: Bool { state.isAdvertising }
+
+    func start(port: Int, packs: [String]) {
+        if service != nil, currentPort == port {
+            updatePacks(packs)
+            return
+        }
+        stop()
+        currentPort = port
+        currentPacks = packs
+        let hostName = Host.current().localizedName ?? "Mac"
+        let svcName = "vzrmcp (\(hostName))"
+        let svc = NetService(domain: "", type: "_mcp._tcp.", name: svcName, port: Int32(port))
+        svc.delegate = self
+        svc.setTXTRecord(Self.makeTXTRecord(packs: packs))
+        svc.schedule(in: .main, forMode: .common)
+        state = .starting
+        svc.publish()
+        service = svc
+    }
+
+    func updatePacks(_ packs: [String]) {
+        currentPacks = packs
+        service?.setTXTRecord(Self.makeTXTRecord(packs: packs))
+    }
+
+    func stop() {
+        if let svc = service {
+            svc.stop()
+            svc.delegate = nil
+            service = nil
+        }
+        state = .off
+    }
+
+    private static func makeTXTRecord(packs: [String]) -> Data {
+        let dict: [String: Data] = [
+            "path": Data("/mcp".utf8),
+            "version": Data("1.0.0".utf8),
+            "app": Data("vzrmcp".utf8),
+            "proto": Data("streamable-http".utf8),
+            "packs": Data(packs.joined(separator: ",").utf8),
+        ]
+        return NetService.data(fromTXTRecord: dict)
+    }
+
+    nonisolated func netServiceDidPublish(_ sender: NetService) {
+        Task { @MainActor [weak self] in
+            self?.state = .advertising
+        }
+    }
+
+    nonisolated func netService(_ sender: NetService, didNotPublish errorDict: [String: NSNumber]) {
+        let code = errorDict[NetService.errorCode]?.intValue ?? -1
+        Task { @MainActor [weak self] in
+            self?.state = .failed("Check Local Network permission in System Settings (code \(code)).")
+        }
+    }
+
+    nonisolated func netServiceDidStop(_ sender: NetService) {
+        Task { @MainActor [weak self] in
+            if self?.state != .off {
+                self?.state = .off
+            }
+        }
+    }
+}

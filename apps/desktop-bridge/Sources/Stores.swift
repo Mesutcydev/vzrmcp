@@ -201,6 +201,47 @@ final class ActivityStore {
     }
 }
 
+// MARK: - 4b. Isolated Tool Packs Store
+
+@MainActor
+@Observable
+final class ToolPackStore {
+    var packs: [ToolPackInfo] = []
+    var allowedFolders: [String] = []
+    var totalEnabledTools: Int = 0
+    var estimatedTokens: Int = 0
+
+    var enabledPackIDs: [String] {
+        packs.filter(\.enabled).map(\.id)
+    }
+
+    func applyPayload(_ obj: [String: Any]) {
+        if let rawPacks = obj["packs"] as? [[String: Any]] {
+            let parsed = rawPacks.compactMap { item -> ToolPackInfo? in
+                guard let id = item["id"] as? String,
+                      let name = item["name"] as? String else { return nil }
+                return ToolPackInfo(
+                    id: id,
+                    name: name,
+                    description: item["description"] as? String ?? "",
+                    enabled: item["enabled"] as? Bool ?? true,
+                    toolCount: (item["tool_count"] as? NSNumber)?.intValue ?? 0,
+                    estimatedTokens: (item["estimated_tokens"] as? NSNumber)?.intValue ?? 0,
+                    tools: item["tools"] as? [String] ?? []
+                )
+            }
+            if packs != parsed { packs = parsed }
+        }
+        if let folders = obj["allowed_folders"] as? [String], allowedFolders != folders {
+            allowedFolders = folders
+        }
+        let toolCount = (obj["total_enabled_tools"] as? NSNumber)?.intValue ?? 0
+        if totalEnabledTools != toolCount { totalEnabledTools = toolCount }
+        let tokens = (obj["estimated_tokens"] as? NSNumber)?.intValue ?? 0
+        if estimatedTokens != tokens { estimatedTokens = tokens }
+    }
+}
+
 // MARK: - 5. Main Bridge Coordinator (@MainActor @Observable, Visibility-Aware, SSE-Driven)
 
 @MainActor
@@ -211,9 +252,10 @@ final class BridgeController {
     let vmStore = VMStore()
     let approvals = ApprovalStore()
     let activity = ActivityStore()
+    let toolPacks = ToolPackStore()
 
     // Navigation & UI state
-    var selectedSection: SidebarSection = .overview
+    var selectedSection: SidebarSection = .tools
     var toast: String? = nil
 
     // Bridge lifecycle & configuration
@@ -221,7 +263,12 @@ final class BridgeController {
     var isStartingBridge: Bool = false
     var port: Int = 7740
     var bindLAN: Bool = true
+    var bonjourEnabled: Bool = true
+    var bonjourState: BonjourState = .off
+    var suppressBonjour: Bool = false
     var authToken: String = ""
+
+    var isBonjourAdvertising: Bool { bonjourState.isAdvertising }
     var lanIP: String = "127.0.0.1"
     var mirrorEnabled: Bool = false
     var autoStartOnLaunch: Bool = true
@@ -264,6 +311,8 @@ final class BridgeController {
     @ObservationIgnored private var toastTask: Task<Void, Never>?
     @ObservationIgnored private var vmRefreshInFlight = false
     @ObservationIgnored private var deviceRefreshInFlight = false
+    @ObservationIgnored private var packsRefreshInFlight = false
+    @ObservationIgnored private let bonjour = BonjourAdvertiser()
 
     init() {
         Self.migrateLegacyDefaults()
@@ -271,6 +320,9 @@ final class BridgeController {
         mirrorEnabled = defaults.bool(forKey: "vzrmcp.bridge.mirror")
         if defaults.object(forKey: "vzrmcp.bridge.bindLAN") != nil {
             bindLAN = defaults.bool(forKey: "vzrmcp.bridge.bindLAN")
+        }
+        if defaults.object(forKey: "vzrmcp.bridge.bonjour") != nil {
+            bonjourEnabled = defaults.bool(forKey: "vzrmcp.bridge.bonjour")
         }
         let savedPort = defaults.integer(forKey: "vzrmcp.bridge.port")
         if (1024...65535).contains(savedPort) { port = savedPort }
@@ -292,6 +344,15 @@ final class BridgeController {
         } else {
             authToken = savedToken
         }
+        bonjour.onStateChanged = { [weak self] next in
+            guard let self else { return }
+            self.bonjourState = next
+            if case .failed(let msg) = next {
+                self.activity.appendLogs(chunk: "Bonjour _mcp._tcp failed: \(msg)")
+            } else if case .advertising = next {
+                self.activity.appendLogs(chunk: "Bonjour advertising _mcp._tcp on :\(self.port)")
+            }
+        }
         activity.appendLogs(chunk: "vzrmcp ready on \(lanIP)")
     }
 
@@ -309,7 +370,7 @@ final class BridgeController {
     // MARK: Computed Helpers
 
     var appVersion: String {
-        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "0.9.0"
+        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.0.0"
     }
 
     var launchAtLogin: Bool {
@@ -358,7 +419,37 @@ final class BridgeController {
 
     var pairingQRPayload: String {
         """
-        {"type":"vzrmcp_mcp","name":"vzrmcp","url":"\(mcpURLString)","token":"\(authToken)"}
+        {"type":"vzrmcp_mcp","version":"1","name":"vzrmcp","url":"\(mcpURLString)","token":"\(authToken)"}
+        """
+    }
+
+    var pairingDeepLink: String {
+        var comps = URLComponents()
+        comps.scheme = "vzrmcp"
+        comps.host = "pair"
+        comps.queryItems = [
+            URLQueryItem(name: "url", value: mcpURLString),
+            URLQueryItem(name: "token", value: authToken),
+            URLQueryItem(name: "name", value: "vzrmcp"),
+        ]
+        return comps.string ?? "vzrmcp://pair"
+    }
+
+    var localMCPKitSnippet: String {
+        """
+        import LocalMCPKit
+
+        let discovery = MCPBonjourDiscovery()
+        discovery.start()
+
+        let endpoint = MCPServerEndpoint(
+            name: "vzrmcp",
+            url: URL(string: "\(mcpURLString)")!
+        )
+        let client = LocalMCPClient(endpoint: endpoint, bearerToken: "<token>")
+        let info = try await client.connect()
+        let tools = try await client.listTools()
+        let result = try await client.callTool(name: "web_search", arguments: ["query": "Swift 6"])
         """
     }
 
@@ -394,7 +485,9 @@ final class BridgeController {
             selectedSection = section
         }
         reconcileActiveWork()
-        if section == .overview {
+        if section == .tools && isRunning {
+            Task { @MainActor in await refreshToolPacks() }
+        } else if section == .overview {
             Task { @MainActor in
                 await refreshLinuxVM()
                 if vmStore.vm.screenAvailable {
@@ -472,6 +565,22 @@ final class BridgeController {
         UserDefaults.standard.set(enabled, forKey: "vzrmcp.bridge.bindLAN")
         if isRunning {
             scheduleBridgeRestart(reason: enabled ? "Wi-Fi LAN access enabled" : "Bound to localhost only")
+        }
+    }
+
+    func setBonjourEnabled(_ enabled: Bool) {
+        guard bonjourEnabled != enabled else { return }
+        bonjourEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: "vzrmcp.bridge.bonjour")
+        reconcileBonjour()
+        flashToast(enabled ? "Bonjour discovery enabled" : "Bonjour discovery disabled")
+    }
+
+    private func reconcileBonjour() {
+        if isRunning && bindLAN && bonjourEnabled && !suppressBonjour {
+            bonjour.start(port: port, packs: toolPacks.enabledPackIDs)
+        } else {
+            bonjour.stop()
         }
     }
 
@@ -615,6 +724,8 @@ final class BridgeController {
                 guard self.isRunning, ready else { return }
                 self.statusCaption = self.mirrorEnabled ? "Connected" : "Bridge running · mirroring off"
                 self.startSSE()
+                await self.refreshToolPacks()
+                self.reconcileBonjour()
                 await self.refreshDevices()
                 await self.refreshApprovals()
                 await self.refreshLinuxVM()
@@ -649,6 +760,7 @@ final class BridgeController {
     private func cleanupAfterStop() {
         stopStream()
         stopSSE()
+        bonjour.stop()
         vmProgressTask?.cancel()
         vmProgressTask = nil
         visibleDevicePollTask?.cancel()
@@ -719,6 +831,8 @@ final class BridgeController {
         switch topic {
         case "approvals":
             await refreshApprovals()
+        case "packs":
+            await refreshToolPacks()
         case "devices":
             await refreshDevices()
         case "vm":
@@ -780,6 +894,58 @@ final class BridgeController {
         streamClient?.stop()
         streamClient = nil
         stream.isStreaming = false
+    }
+
+    // MARK: Tool Packs & Mac Workspace Folders
+
+    func refreshToolPacks() async {
+        guard isRunning, !packsRefreshInFlight, let url = URL(string: "\(baseURL)/api/v1/packs") else { return }
+        packsRefreshInFlight = true
+        defer { packsRefreshInFlight = false }
+        guard let (data, _) = try? await apiSession.data(from: url),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+        toolPacks.applyPayload(obj)
+        if bonjour.isAdvertising {
+            bonjour.updatePacks(toolPacks.enabledPackIDs)
+        }
+    }
+
+    func setToolPack(_ id: String, enabled: Bool) async {
+        guard isRunning else { return }
+        guard let obj = await postJSON("/api/v1/packs", body: ["pack": id, "enabled": enabled]) else { return }
+        if let err = obj["error"] as? String {
+            flashToast(err)
+            return
+        }
+        toolPacks.applyPayload(obj)
+        reconcileBonjour()
+        activity.record(
+            kind: .system,
+            symbol: enabled ? "checkmark.circle.fill" : "minus.circle",
+            title: enabled ? "Enabled \(id) pack" : "Disabled \(id) pack"
+        )
+    }
+
+    func addWorkspaceFolders(_ paths: [String]) async {
+        guard isRunning, !paths.isEmpty else { return }
+        guard let obj = await postJSON("/api/v1/workspace/folders", body: ["action": "add_many", "paths": paths]) else { return }
+        if let err = obj["error"] as? String {
+            flashToast(err)
+            return
+        }
+        toolPacks.applyPayload(obj)
+        flashToast(paths.count == 1 ? "Shared folder added" : "Shared folders added")
+    }
+
+    func removeWorkspaceFolder(_ path: String) async {
+        guard isRunning else { return }
+        guard let obj = await postJSON("/api/v1/workspace/folders", body: ["action": "remove", "path": path]) else { return }
+        if let err = obj["error"] as? String {
+            flashToast(err)
+            return
+        }
+        toolPacks.applyPayload(obj)
+        flashToast("Folder removed")
     }
 
     // MARK: Devices & Phone Actions

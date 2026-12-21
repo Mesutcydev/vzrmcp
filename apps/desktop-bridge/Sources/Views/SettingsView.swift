@@ -34,6 +34,12 @@ struct SettingsView: View {
                     set: { controller.setBindLAN($0) }
                 ))
 
+                Toggle("Advertise on local network (Bonjour _mcp._tcp)", isOn: Binding(
+                    get: { controller.bonjourEnabled },
+                    set: { controller.setBonjourEnabled($0) }
+                ))
+                .disabled(!controller.bindLAN)
+
                 HStack {
                     Text("Bridge Port")
                     Spacer()

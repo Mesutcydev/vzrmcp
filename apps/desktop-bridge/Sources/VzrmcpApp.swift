@@ -18,23 +18,38 @@ final class VzrmcpAppDelegate: NSObject, NSApplicationDelegate {
         if let tabArg = args.first(where: { $0.hasPrefix("--tab=") }) {
             let raw = tabArg.replacingOccurrences(of: "--tab=", with: "").lowercased()
             switch raw {
+            case "tools", "packs": controller.selectedSection = .tools
             case "phone", "live": controller.selectedSection = .phone
             case "approvals", "guard": controller.selectedSection = .approvals
             case "connect": controller.selectedSection = .connect
             case "activity", "feed", "logs": controller.selectedSection = .activity
-            default: controller.selectedSection = .overview
+            case "vm", "overview": controller.selectedSection = .overview
+            default: controller.selectedSection = .tools
             }
         }
 
         if let si = args.firstIndex(of: "--snapshot"), si + 1 < args.count {
             let path = args[si + 1]
+            controller.suppressBonjour = true
             controller.start()
+            NSApp.activate(ignoringOtherApps: true)
             Task { @MainActor in
                 _ = await controller.waitForBridgeHealth(timeoutSeconds: 4.0)
+                await controller.refreshToolPacks()
                 await controller.refreshDevices()
                 await controller.refreshLinuxVM()
                 await controller.refreshContainerVMs()
-                try? await Task.sleep(for: .milliseconds(900))
+
+                // Wait up to 2s for SwiftUI to create the main window before snapshotting.
+                for _ in 0..<20 {
+                    if let win = NSApp.windows.first(where: { $0.frame.width > 400 }) {
+                        win.orderFrontRegardless()
+                        win.displayIfNeeded()
+                        break
+                    }
+                    try? await Task.sleep(for: .milliseconds(100))
+                }
+                try? await Task.sleep(for: .milliseconds(600))
                 self.captureMainWindowSnapshot(to: path)
                 self.controller.stop()
                 NSApp.terminate(nil)
@@ -56,7 +71,7 @@ final class VzrmcpAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func captureMainWindowSnapshot(to path: String) {
-        guard let win = NSApp.windows.first(where: { $0.isVisible && $0.frame.width > 400 }),
+        guard let win = NSApp.windows.first(where: { $0.frame.width > 400 }),
               let view = win.contentView else { return }
         view.layoutSubtreeIfNeeded()
         view.displayIfNeeded()

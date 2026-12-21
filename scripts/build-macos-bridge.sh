@@ -2,7 +2,33 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-OUT_APP="${1:-$HOME/Desktop/vzrmcp.app}"
+OUT_APP="$HOME/Desktop/vzrmcp.app"
+SIGN_IDENTITY="${SIGN_IDENTITY:--}"
+APP_VERSION="1.0.0"
+APP_BUILD="12"
+
+for arg in "$@"; do
+  case "$arg" in
+    --developer-id) SIGN_IDENTITY="auto" ;;
+    --adhoc) SIGN_IDENTITY="-" ;;
+    *) OUT_APP="$arg" ;;
+  esac
+done
+
+resolve_developer_id_sha1() {
+  # Filter out revoked duplicate certs with the same common name by selecting SHA-1 directly.
+  security find-identity -v -p codesigning 2>/dev/null \
+    | awk '/Developer ID Application/ && !/REVOKED/ { print $2; exit }'
+}
+
+if [[ "$SIGN_IDENTITY" == "auto" ]]; then
+  SIGN_IDENTITY="$(resolve_developer_id_sha1)"
+  if [[ -z "$SIGN_IDENTITY" ]]; then
+    echo "ERROR: No valid, unrevoked 'Developer ID Application' certificate found." >&2
+    exit 1
+  fi
+  echo "Using valid Developer ID SHA-1: $SIGN_IDENTITY"
+fi
 
 cd "$ROOT"
 echo "=== 1/4 Building release phoned ==="
@@ -140,9 +166,12 @@ chmod +x "$OUT_APP/Contents/MacOS/continuity-adapter"
 cp "$ICON_TMP/AppIcon.icns" "$OUT_APP/Contents/Resources/AppIcon.icns"
 
 SWIFT_SOURCES=(
+  apps/desktop-bridge/Sources/Design/Tokens.swift
+  apps/desktop-bridge/Sources/Design/Components.swift
   apps/desktop-bridge/Sources/Models.swift
   apps/desktop-bridge/Sources/Services.swift
   apps/desktop-bridge/Sources/Stores.swift
+  apps/desktop-bridge/Sources/Views/ToolsView.swift
   apps/desktop-bridge/Sources/Views/OverviewVMView.swift
   apps/desktop-bridge/Sources/Views/PhoneView.swift
   apps/desktop-bridge/Sources/Views/ApprovalsView.swift
@@ -162,7 +191,7 @@ swiftc -O -parse-as-library \
   "${SWIFT_SOURCES[@]}" \
   -o "$OUT_APP/Contents/MacOS/VzrmcpBridge"
 
-cat > "$OUT_APP/Contents/Info.plist" <<'PLIST'
+cat > "$OUT_APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -175,16 +204,37 @@ cat > "$OUT_APP/Contents/Info.plist" <<'PLIST'
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>CFBundleName</key><string>vzrmcp</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.9.0</string>
-  <key>CFBundleVersion</key><string>11</string>
+  <key>CFBundleShortVersionString</key><string>${APP_VERSION}</string>
+  <key>CFBundleVersion</key><string>${APP_BUILD}</string>
+  <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
   <key>LSMinimumSystemVersion</key><string>15.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSAppTransportSecurity</key>
   <dict><key>NSAllowsLocalNetworking</key><true/></dict>
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>vzrmcp advertises its local MCP server over Wi-Fi so paired iOS AI agent apps can discover and connect to it.</string>
+  <key>NSBonjourServices</key>
+  <array>
+    <string>_mcp._tcp</string>
+    <string>_vzrmcp._tcp</string>
+  </array>
+  <key>NSScreenCaptureUsageDescription</key>
+  <string>vzrmcp uses Screen Recording only when you opt in to live iPhone Mirroring capture.</string>
+  <key>NSAppleEventsUsageDescription</key>
+  <string>vzrmcp uses Apple Events only for user-approved Mac notifications and automation actions.</string>
 </dict>
 </plist>
 PLIST
 
-codesign --force --deep --sign - "$OUT_APP"
-codesign --verify --deep --strict "$OUT_APP"
-echo "Built: $OUT_APP"
+ENTITLEMENTS="$ROOT/apps/desktop-bridge/Entitlements.plist"
+if [[ "$SIGN_IDENTITY" == "-" ]]; then
+  codesign --force --deep --sign - "$OUT_APP"
+else
+  # Sign inner helper binaries individually first with Hardened Runtime + secure timestamp.
+  codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$OUT_APP/Contents/MacOS/phoned"
+  codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$OUT_APP/Contents/MacOS/continuity-adapter"
+  codesign --force --options runtime --timestamp --entitlements "$ENTITLEMENTS" --sign "$SIGN_IDENTITY" "$OUT_APP/Contents/MacOS/VzrmcpBridge"
+  codesign --force --options runtime --timestamp --entitlements "$ENTITLEMENTS" --sign "$SIGN_IDENTITY" "$OUT_APP"
+fi
+codesign --verify --deep --strict --verbose=2 "$OUT_APP"
+echo "Built: $OUT_APP (v${APP_VERSION}, sign=${SIGN_IDENTITY})"

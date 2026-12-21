@@ -5,6 +5,7 @@ import SwiftUI
 // MARK: - Navigation
 
 enum SidebarSection: String, CaseIterable, Identifiable, Hashable {
+    case tools
     case overview
     case phone
     case approvals
@@ -15,6 +16,7 @@ enum SidebarSection: String, CaseIterable, Identifiable, Hashable {
 
     var title: String {
         switch self {
+        case .tools: return "Tools"
         case .overview: return "Linux VM"
         case .phone: return "Phone"
         case .approvals: return "Approvals"
@@ -25,6 +27,7 @@ enum SidebarSection: String, CaseIterable, Identifiable, Hashable {
 
     var symbol: String {
         switch self {
+        case .tools: return "wrench.and.screwdriver"
         case .overview: return "cpu"
         case .phone: return "iphone.gen3"
         case .approvals: return "checkmark.shield"
@@ -35,11 +38,34 @@ enum SidebarSection: String, CaseIterable, Identifiable, Hashable {
 
     var shortcutKey: KeyEquivalent {
         switch self {
-        case .overview: return "1"
-        case .phone: return "2"
-        case .approvals: return "3"
-        case .connect: return "4"
-        case .activity: return "5"
+        case .tools: return "1"
+        case .overview: return "2"
+        case .phone: return "3"
+        case .approvals: return "4"
+        case .connect: return "5"
+        case .activity: return "6"
+        }
+    }
+}
+
+// MARK: - Modular Tool Packs
+
+struct ToolPackInfo: Identifiable, Equatable, Hashable {
+    let id: String
+    let name: String
+    let description: String
+    var enabled: Bool
+    let toolCount: Int
+    let estimatedTokens: Int
+    let tools: [String]
+
+    var symbol: String {
+        switch id {
+        case "web": return "globe"
+        case "mac_workspace": return "folder"
+        case "linux_vm": return "cpu"
+        case "phone": return "iphone.gen3"
+        default: return "wrench.and.screwdriver"
         }
     }
 }
@@ -126,14 +152,7 @@ enum RiskLevel: String, Equatable, CaseIterable {
         }
     }
 
-    var tint: Color {
-        switch self {
-        case .safe: return .green
-        case .low: return .blue
-        case .medium: return .orange
-        case .high: return .red
-        }
-    }
+    var tint: Color { status.tint }
 
     var summary: String {
         switch self {
@@ -189,15 +208,7 @@ enum ActivityKind: String, CaseIterable, Identifiable, Equatable {
         }
     }
 
-    var tint: Color {
-        switch self {
-        case .all: return .secondary
-        case .policy: return .orange
-        case .action: return .blue
-        case .vm: return .purple
-        case .system: return .green
-        }
-    }
+    var tint: Color { status.tint }
 }
 
 enum DecisionOutcome: Equatable {
@@ -319,15 +330,7 @@ struct LinuxVM: Equatable {
         }
     }
 
-    var stateTint: Color {
-        switch state {
-        case "running": return .green
-        case "starting": return .blue
-        case "building_image": return .orange
-        case "error": return .red
-        default: return .secondary
-        }
-    }
+    var stateTint: Color { status.tint }
 
     var memoryLabel: String {
         memoryMB % 1024 == 0 ? "\(memoryMB / 1024) GB" : "\(memoryMB) MB"

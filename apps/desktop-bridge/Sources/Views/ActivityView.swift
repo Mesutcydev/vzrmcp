@@ -122,7 +122,7 @@ private struct ActivityEventRow: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
             Image(systemName: event.symbol)
-                .foregroundStyle(event.kind.tint)
+                .foregroundStyle(event.kind.status.tint)
                 .frame(width: 18)
 
             VStack(alignment: .leading, spacing: 2) {
@@ -131,10 +131,10 @@ private struct ActivityEventRow: View {
                         .font(.callout.weight(.medium))
                     Text(event.kind.label)
                         .font(.caption2.weight(.medium))
-                        .foregroundStyle(event.kind.tint)
+                        .foregroundStyle(event.kind.status.tint)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 1)
-                        .background(event.kind.tint.opacity(0.12), in: Capsule())
+                        .background(event.kind.status.tint.opacity(0.12), in: Capsule())
                 }
                 if let detail = event.detail, !detail.isEmpty {
                     Text(detail)

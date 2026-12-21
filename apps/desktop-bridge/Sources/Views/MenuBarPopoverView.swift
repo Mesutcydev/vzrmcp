@@ -174,7 +174,7 @@ struct MenuBarPopoverView: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
         }
-        .frame(width: 310)
+        .frame(width: VZ.Layout.popoverWidth)
         .onAppear { controller.setMenuBarPopoverVisible(true) }
         .onDisappear { controller.setMenuBarPopoverVisible(false) }
     }

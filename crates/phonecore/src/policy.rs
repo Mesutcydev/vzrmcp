@@ -316,6 +316,80 @@ impl PolicyFirewall {
         }
     }
 
+    /// Evaluates a host-side action (e.g. Mac Workspace write or Shortcut execution)
+    /// using the same single-use `ApprovalTicket` queue as phone actions, without
+    /// requiring a screen snapshot frame sequence.
+    pub fn evaluate_host_action(
+        &mut self,
+        action_kind: &str,
+        signature: &str,
+        risk: RiskTier,
+        reason: String,
+        approval_ticket_id: Option<&str>,
+    ) -> PolicyVerdict {
+        if let Some(tid) = approval_ticket_id {
+            if let Some(existing) = self.tickets.get(tid) {
+                if existing.approved.is_none() {
+                    return PolicyVerdict::Deny {
+                        risk: existing.risk,
+                        reason: format!("Approval ticket {tid} is still pending human approval."),
+                    };
+                }
+            }
+            if let Some(ticket) = self.tickets.remove(tid) {
+                if ticket.approved != Some(true) {
+                    return PolicyVerdict::Deny {
+                        risk: ticket.risk,
+                        reason: format!("Approval ticket {tid} was rejected."),
+                    };
+                }
+                if ticket.action_kind != action_kind || ticket.action_signature != signature {
+                    return PolicyVerdict::Deny {
+                        risk: RiskTier::HighRiskAction,
+                        reason: format!(
+                            "Approval ticket {tid} was issued for a different action ({}), not {action_kind}.",
+                            ticket.action_kind
+                        ),
+                    };
+                }
+                return PolicyVerdict::Allow {
+                    risk: ticket.risk,
+                    reason: format!("Explicitly approved via ticket {tid}."),
+                };
+            }
+            return PolicyVerdict::Deny {
+                risk: RiskTier::HighRiskAction,
+                reason: format!("Unknown or already consumed approval ticket: {tid}"),
+            };
+        }
+
+        if risk <= self.config.auto_approve_max_tier {
+            return PolicyVerdict::Allow { risk, reason };
+        }
+
+        let tid = format!("appr-{:06}", self.next_ticket_seq);
+        self.next_ticket_seq += 1;
+        let ticket = ApprovalTicket {
+            ticket_id: tid.clone(),
+            device_id: "mac-host".into(),
+            action_kind: action_kind.into(),
+            action_signature: signature.into(),
+            risk,
+            reason: reason.clone(),
+            expected_frame_seq: 0,
+            target_box: None,
+            approved: None,
+        };
+        self.tickets.insert(tid.clone(), ticket);
+        self.prune_tickets();
+        PolicyVerdict::RequireApproval {
+            ticket_id: tid,
+            risk,
+            reason,
+            target_box: None,
+        }
+    }
+
     pub fn decide_ticket(&mut self, ticket_id: &str, approve: bool) -> Option<ApprovalTicket> {
         let t = self.tickets.get_mut(ticket_id)?;
         t.approved = Some(approve);
@@ -354,6 +428,16 @@ impl PolicyFirewall {
             approved: None,
         };
         self.tickets.insert(tid.clone(), ticket);
+        self.prune_tickets();
+        PolicyVerdict::RequireApproval {
+            ticket_id: tid,
+            risk,
+            reason,
+            target_box,
+        }
+    }
+
+    fn prune_tickets(&mut self) {
         // Keep ticket storage bounded so unconsumed or rejected tickets cannot grow without limit.
         const MAX_TICKETS: usize = 256;
         if self.tickets.len() > MAX_TICKETS {
@@ -373,12 +457,6 @@ impl PolicyFirewall {
                     break;
                 }
             }
-        }
-        PolicyVerdict::RequireApproval {
-            ticket_id: tid,
-            risk,
-            reason,
-            target_box,
         }
     }
 
@@ -588,5 +666,71 @@ impl PolicyFirewall {
                 .map(|e| e.label.clone())
                 .collect(),
         }
+    }
+}
+
+#[cfg(test)]
+mod host_action_tests {
+    use super::*;
+
+    #[test]
+    fn host_action_requires_approval_checks_signature_and_consumes_once() {
+        let mut fw = PolicyFirewall::new(PolicyConfig::default());
+        let sig = "mac_write_file:/tmp/notes/a.md:5:abc123";
+        let v = fw.evaluate_host_action(
+            "mac_write_file",
+            sig,
+            RiskTier::MediumRiskAction,
+            "Write file /tmp/notes/a.md".into(),
+            None,
+        );
+        let tid = match v {
+            PolicyVerdict::RequireApproval { ticket_id, risk, .. } => {
+                assert_eq!(risk, RiskTier::MediumRiskAction);
+                ticket_id
+            }
+            other => panic!("expected RequireApproval, got {other:?}"),
+        };
+
+        // Pending ticket cannot authorize yet.
+        assert!(matches!(
+            fw.evaluate_host_action("mac_write_file", sig, RiskTier::MediumRiskAction, "x".into(), Some(&tid)),
+            PolicyVerdict::Deny { .. }
+        ));
+
+        // Approve ticket, verify wrong signature is denied (and consumes ticket).
+        assert!(fw.decide_ticket(&tid, true).is_some());
+        assert!(matches!(
+            fw.evaluate_host_action(
+                "mac_write_file",
+                "mac_write_file:/tmp/notes/other.md:5:abc123",
+                RiskTier::MediumRiskAction,
+                "x".into(),
+                Some(&tid),
+            ),
+            PolicyVerdict::Deny { .. }
+        ));
+
+        // Issue a fresh ticket, approve, allow once, then deny replay.
+        let v2 = fw.evaluate_host_action(
+            "mac_write_file",
+            sig,
+            RiskTier::MediumRiskAction,
+            "Write file".into(),
+            None,
+        );
+        let tid2 = match v2 {
+            PolicyVerdict::RequireApproval { ticket_id, .. } => ticket_id,
+            other => panic!("expected RequireApproval, got {other:?}"),
+        };
+        fw.decide_ticket(&tid2, true);
+        assert!(matches!(
+            fw.evaluate_host_action("mac_write_file", sig, RiskTier::MediumRiskAction, "x".into(), Some(&tid2)),
+            PolicyVerdict::Allow { .. }
+        ));
+        assert!(matches!(
+            fw.evaluate_host_action("mac_write_file", sig, RiskTier::MediumRiskAction, "x".into(), Some(&tid2)),
+            PolicyVerdict::Deny { .. }
+        ));
     }
 }

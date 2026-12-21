@@ -7,164 +7,169 @@ struct ConnectView: View {
     @State private var confirmRotate = false
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                // 1. Mobile / Vezir Pairing over Streamable HTTP MCP
-                GroupBox("Vezir on iPhone (Streamable HTTP MCP)") {
-                    HStack(alignment: .top, spacing: 20) {
+        Form {
+            Section {
+                HStack {
+                    Spacer()
+                    VStack(spacing: VZ.Space.sm) {
                         PairingQRCodeView(payload: controller.pairingQRPayload)
-
-                        VStack(alignment: .leading, spacing: 12) {
-                            CopyableFieldRow(
-                                label: "MCP Endpoint",
-                                value: controller.mcpURLString,
-                                onCopy: { controller.copy(controller.mcpURLString, label: "MCP endpoint") }
-                            )
-
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("Bearer Token")
-                                    .font(.caption.weight(.medium))
-                                    .foregroundStyle(.secondary)
-                                HStack(spacing: 8) {
-                                    Text(showToken ? controller.authToken : String(repeating: "•", count: 18))
-                                        .font(.system(.callout, design: .monospaced))
-                                        .lineLimit(1)
-                                        .textSelection(.enabled)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                    Button(showToken ? "Hide" : "Reveal") {
-                                        showToken.toggle()
-                                    }
-                                    .buttonStyle(.bordered)
-                                    .controlSize(.small)
-                                    Button("Copy", systemImage: "doc.on.doc") {
-                                        controller.copy(controller.authToken, label: "Bearer token")
-                                    }
-                                    .buttonStyle(.bordered)
-                                    .controlSize(.small)
-                                    Button("Rotate", systemImage: "arrow.triangle.2.circlepath") {
-                                        confirmRotate = true
-                                    }
-                                    .buttonStyle(.bordered)
-                                    .controlSize(.small)
-                                    .help("Generate a new Bearer token")
-                                }
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 7)
-                                .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                                .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Color(nsColor: .separatorColor), lineWidth: 1))
-                            }
-
-                            Toggle(isOn: Binding(
-                                get: { controller.bindLAN },
-                                set: { controller.setBindLAN($0) }
-                            )) {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("Allow Wi-Fi LAN Access")
-                                        .font(.callout.weight(.medium))
-                                    Text("Binds 0.0.0.0 so your iPhone can reach this Mac on the same network.")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                            .toggleStyle(.switch)
-                            .controlSize(.small)
-
-                            Divider()
-
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("How to pair:")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(.secondary)
-                                Text("1. Open Vezir → Settings → Connections → Add Connection.")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                Text("2. Scan the QR code or paste the MCP endpoint and Bearer token.")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                Text("3. Both devices must be on the same Wi-Fi network.")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        Text("Scan with any iOS AI agent app supporting vzrmcp / LocalMCPKit")
+                            .font(VZ.Font.caption)
+                            .foregroundStyle(.secondary)
                     }
-                    .padding(8)
+                    Spacer()
+                }
+                .padding(.vertical, VZ.Space.sm)
+
+                LabeledContent("Bonjour Discovery") {
+                    bonjourBadge
                 }
 
-                // 2. Desktop MCP Agents (stdio) + Bridge Facts
-                HStack(alignment: .top, spacing: 16) {
-                    GroupBox {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text("Add vzrmcp to Claude Code, Codex, Cursor, or Antigravity:")
-                                .font(.callout)
-                                .foregroundStyle(.secondary)
-
-                            Text(controller.claudeMCPConfigSnippet)
-                                .font(.system(.caption, design: .monospaced))
-                                .textSelection(.enabled)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(10)
-                                .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                                .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Color(nsColor: .separatorColor), lineWidth: 1))
-
-                            HStack(spacing: 8) {
-                                Button("Copy JSON", systemImage: "doc.on.doc") {
-                                    controller.copy(controller.claudeMCPConfigSnippet, label: "MCP JSON")
-                                }
-                                .buttonStyle(.borderedProminent)
-                                .controlSize(.small)
-
-                                Button("Copy stdio Command", systemImage: "terminal") {
-                                    let cmd = controller.resolvePhonedBinary()?.path ?? "phoned"
-                                    controller.copy("\(cmd) mcp", label: "stdio command")
-                                }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
-                            }
+                LabeledContent("MCP Endpoint") {
+                    HStack(spacing: VZ.Space.sm) {
+                        Text(verbatim: controller.mcpURLString)
+                            .font(VZ.Font.mono)
+                            .textSelection(.enabled)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        VZIconButton(title: "Copy Endpoint", symbol: "doc.on.doc") {
+                            controller.copy(controller.mcpURLString, label: "MCP endpoint")
                         }
-                        .padding(6)
-                    } label: {
-                        Text("Desktop Agents (stdio)")
-                            .font(.headline)
                     }
-                    .frame(maxWidth: .infinity)
+                }
 
-                    GroupBox("Bridge Details") {
-                        VStack(alignment: .leading, spacing: 8) {
-                            LabeledContent("Status", value: controller.isRunning ? "Listening on :\(String(controller.port))" : "Stopped")
-                            LabeledContent("Bind Address", value: controller.bindLAN ? "0.0.0.0 (\(controller.lanIP))" : "127.0.0.1")
-                            LabeledContent("Active Device", value: controller.activeDevice?.name ?? "None")
-                            LabeledContent("Transport", value: controller.activeDevice?.transportLabel ?? "—")
-                            LabeledContent("Version", value: controller.appVersion)
-                            Divider()
-                            Button("Open Web Console in Browser", systemImage: "safari") {
-                                if !controller.isRunning { controller.start() }
-                                Task {
-                                    _ = await controller.waitForBridgeHealth(timeoutSeconds: 3.0)
-                                    NSWorkspace.shared.open(controller.consoleURL)
-                                }
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
+                LabeledContent("Pairing Link") {
+                    HStack(spacing: VZ.Space.sm) {
+                        Text(verbatim: controller.pairingDeepLink)
+                            .font(VZ.Font.monoSmall)
+                            .textSelection(.enabled)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        VZIconButton(title: "Copy Pairing Link", symbol: "link") {
+                            controller.copy(controller.pairingDeepLink, label: "Pairing link")
                         }
-                        .font(.callout)
-                        .padding(6)
                     }
-                    .frame(width: 300)
+                }
+
+                LabeledContent("Bearer Token") {
+                    HStack(spacing: VZ.Space.sm) {
+                        Text(verbatim: showToken ? controller.authToken : String(repeating: "•", count: 16))
+                            .font(VZ.Font.mono)
+                            .textSelection(.enabled)
+                            .lineLimit(1)
+                        VZIconButton(title: showToken ? "Hide Token" : "Reveal Token", symbol: showToken ? "eye.slash" : "eye") {
+                            showToken.toggle()
+                        }
+                        VZIconButton(title: "Copy Token", symbol: "doc.on.doc") {
+                            controller.copy(controller.authToken, label: "Bearer token")
+                        }
+                        VZIconButton(title: "Rotate Token…", symbol: "arrow.triangle.2.circlepath") {
+                            confirmRotate = true
+                        }
+                    }
+                }
+
+                Toggle(isOn: Binding(
+                    get: { controller.bindLAN },
+                    set: { controller.setBindLAN($0) }
+                )) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Allow Wi-Fi access")
+                        Text("Lets iOS apps reach this Mac on the same network.")
+                            .font(VZ.Font.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                Toggle(isOn: Binding(
+                    get: { controller.bonjourEnabled },
+                    set: { controller.setBonjourEnabled($0) }
+                )) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Advertise via Bonjour (_mcp._tcp)")
+                        Text("Zero-config LAN discovery for LocalMCPKit and MCP browsers.")
+                            .font(VZ.Font.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .disabled(!controller.bindLAN)
+            } header: {
+                Text("iOS AI Agent Apps")
+            } footer: {
+                Text("Compatible with Vezir and any iOS app embedding LocalMCPKit. Scan the QR code, open the pairing link, or discover automatically over Wi-Fi.")
+            }
+
+            Section("iOS Developer Kit (LocalMCPKit)") {
+                Text("Drop-in Swift 6 Package (App-Store-safe, zero dependencies) for any iOS 18+ AI agent app.")
+                    .foregroundStyle(.secondary)
+                VZCodeBlock(text: controller.localMCPKitSnippet)
+                    .listRowInsets(EdgeInsets(top: 4, leading: 12, bottom: 4, trailing: 12))
+                Button("Copy Swift Snippet", systemImage: "doc.on.doc") {
+                    controller.copy(controller.localMCPKitSnippet, label: "LocalMCPKit snippet")
                 }
             }
-            .padding(20)
-            .frame(maxWidth: 960, alignment: .leading)
-            .frame(maxWidth: .infinity)
+
+            Section("Desktop Agents") {
+                Text("Add vzrmcp to Claude Code, Codex, Cursor or Antigravity over stdio.")
+                    .foregroundStyle(.secondary)
+                VZCodeBlock(text: controller.claudeMCPConfigSnippet)
+                    .listRowInsets(EdgeInsets(top: 4, leading: 12, bottom: 4, trailing: 12))
+                HStack {
+                    Button("Copy JSON", systemImage: "doc.on.doc") {
+                        controller.copy(controller.claudeMCPConfigSnippet, label: "MCP JSON")
+                    }
+                    Button("Copy Command", systemImage: "terminal") {
+                        let cmd = controller.resolvePhonedBinary()?.path ?? "phoned"
+                        controller.copy("\(cmd) mcp", label: "stdio command")
+                    }
+                }
+            }
+
+            Section("Bridge") {
+                LabeledContent("Status") {
+                    StatusBadge(
+                        text: controller.isRunning ? "Listening on :\(String(controller.port))" : "Stopped",
+                        status: controller.isRunning ? .success : .neutral
+                    )
+                }
+                VZKeyValue(key: "Address", value: controller.bindLAN ? "0.0.0.0 (\(controller.lanIP))" : "127.0.0.1")
+                VZKeyValue(key: "Device", value: controller.activeDevice?.name ?? "None")
+                VZKeyValue(key: "Version", value: controller.appVersion)
+                Button("Open Web Console", systemImage: "safari") {
+                    if !controller.isRunning { controller.start() }
+                    Task {
+                        _ = await controller.waitForBridgeHealth(timeoutSeconds: 3.0)
+                        NSWorkspace.shared.open(controller.consoleURL)
+                    }
+                }
+            }
         }
-        .background(Color(nsColor: .windowBackgroundColor))
+        .formStyle(.grouped)
         .navigationTitle("Connect")
         .navigationSubtitle(controller.mcpURLString)
         .alert("Rotate Bearer Token?", isPresented: $confirmRotate) {
             Button("Rotate Token", role: .destructive) { controller.rotateToken() }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Generating a new token restarts the bridge and disconnects existing paired clients until they re-pair.")
+            Text("This restarts the bridge and disconnects paired clients until they use the new token.")
+        }
+    }
+
+    @ViewBuilder
+    private var bonjourBadge: some View {
+        switch controller.bonjourState {
+        case .advertising:
+            StatusBadge(text: "Advertising _mcp._tcp", status: .success)
+        case .starting:
+            StatusBadge(text: "Awaiting Local Network permission…", status: .info)
+        case .failed(let msg):
+            StatusBadge(text: "Local Network permission needed", status: .caution)
+                .help(msg)
+        case .off:
+            StatusBadge(
+                text: controller.bindLAN && controller.bonjourEnabled ? "Waiting for bridge" : "Off",
+                status: .neutral
+            )
         }
     }
 }
@@ -173,48 +178,14 @@ private struct PairingQRCodeView: View {
     let payload: String
 
     var body: some View {
-        VStack(spacing: 8) {
-            if let qr = QRCodeCache.shared.image(for: payload) {
-                Image(nsImage: qr)
-                    .interpolation(.none)
-                    .resizable()
-                    .frame(width: 152, height: 152)
-                    .padding(10)
-                    .background(Color.white, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color(nsColor: .separatorColor), lineWidth: 1))
-            }
-            Text("Scan with Vezir")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        }
-    }
-}
-
-private struct CopyableFieldRow: View {
-    let label: String
-    let value: String
-    let onCopy: () -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(label)
-                .font(.caption.weight(.medium))
-                .foregroundStyle(.secondary)
-            HStack(spacing: 8) {
-                Text(value)
-                    .font(.system(.callout, design: .monospaced))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                Button("Copy", systemImage: "doc.on.doc", action: onCopy)
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
-            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Color(nsColor: .separatorColor), lineWidth: 1))
+        if let qr = QRCodeCache.shared.image(for: payload) {
+            Image(nsImage: qr)
+                .interpolation(.none)
+                .resizable()
+                .frame(width: VZ.Layout.qrSize, height: VZ.Layout.qrSize)
+                .padding(VZ.Space.md)
+                .background(Color.white, in: RoundedRectangle(cornerRadius: VZ.Radius.card, style: .continuous))
+                .accessibilityLabel("Pairing QR code")
         }
     }
 }

@@ -1,6 +1,6 @@
 //! Zero-dependency multi-threaded HTTP/1.1 server for:
-//! - Streamable HTTP MCP (`POST /mcp`, protocol 2025-06-18, compatible with Vezir Settings > Connections)
-//! - REST API & Vezir Bridge envelopes (`/api/v1/*`)
+//! - Streamable HTTP MCP (`POST /mcp`, protocols `2025-11-25` & `2025-06-18`)
+//! - REST API, Tool Packs, Discovery & legacy Vezir Bridge envelopes (`/api/v1/*`)
 //! - Embedded vzrmcp Live Web Console (`/`)
 
 use std::collections::BTreeMap;
@@ -197,12 +197,17 @@ fn handle_connection(
     let peer = stream.peer_addr().ok().map(|a| a.ip());
     let loopback = peer.map(is_loopback_ip).unwrap_or(false);
 
+    // Handle CORS preflight before auth checks so browser/WKWebView MCP clients work cleanly.
+    if method == "OPTIONS" {
+        return write_cors_preflight(&mut stream);
+    }
+
     // Bearer token:
     // - always for /mcp and /api/v1/vezir/envelope (as before);
-    // - for every other /api/v1/* route when the caller is NOT this Mac
-    //   (loopback keeps the desktop app and embedded web console working).
+    // - for every other /api/v1/* route when the caller is NOT this Mac,
+    //   except the safe metadata endpoint /api/v1/discovery (never leaks secrets or paths).
     let needs_auth = matches!(path, "/mcp" | "/api/v1/vezir/envelope")
-        || (path.starts_with("/api/v1/") && !loopback);
+        || (path.starts_with("/api/v1/") && !loopback && path != "/api/v1/discovery");
     if needs_auth {
         if let Some(expected) = auth_token.as_ref() {
             let expected_hdr = format!("Bearer {expected}");
@@ -250,16 +255,43 @@ fn handle_connection(
             "200 OK",
             &JsonValue::object(vec![
                 ("ok", JsonValue::Bool(true)),
-                ("protocol", JsonValue::String("MCP Streamable HTTP (2025-06-18)".into())),
-                ("usage", JsonValue::String("Send POST JSON-RPC 2.0 requests here, or add this URL in Vezir > Settings > Connections.".into())),
+                ("name", JsonValue::String("vzrmcp".into())),
+                ("version", JsonValue::String("1.0.0".into())),
+                ("protocol", JsonValue::String("MCP Streamable HTTP (2025-11-25 / 2025-06-18)".into())),
+                ("usage", JsonValue::String("Send POST JSON-RPC 2.0 requests here from any MCP client or LocalMCPKit on iOS.".into())),
             ]),
             Some("vzrmcp-session-1"),
         ),
+        ("DELETE", "/mcp") => write_response(&mut stream, "204 No Content", "text/plain", b"", None),
         ("POST", "/mcp") => match json::parse(&body_str) {
             Ok(msg) => match handle_mcp_jsonrpc(&ctrl, &msg) {
                 Some(resp) => write_json(&mut stream, "200 OK", &resp, Some("vzrmcp-session-1")),
                 None => write_response(&mut stream, "202 Accepted", "application/json", b"", Some("vzrmcp-session-1")),
             },
+            Err(e) => write_json(
+                &mut stream,
+                "400 Bad Request",
+                &JsonValue::object(vec![("error", JsonValue::String(e.to_string()))]),
+                None,
+            ),
+        },
+        ("GET", "/api/v1/discovery") => {
+            write_json(&mut stream, "200 OK", &ctrl.discovery_json(auth_token.is_some()), None)
+        }
+        ("GET", "/api/v1/packs") => {
+            write_json(&mut stream, "200 OK", &ctrl.packs_status_json(), None)
+        }
+        ("POST", "/api/v1/packs") => match json::parse(&body_str) {
+            Ok(args) => write_json(&mut stream, "200 OK", &ctrl.update_packs(&args), None),
+            Err(e) => write_json(
+                &mut stream,
+                "400 Bad Request",
+                &JsonValue::object(vec![("error", JsonValue::String(e.to_string()))]),
+                None,
+            ),
+        },
+        ("POST", "/api/v1/workspace/folders") => match json::parse(&body_str) {
+            Ok(args) => write_json(&mut stream, "200 OK", &ctrl.update_workspace_folders(&args), None),
             Err(e) => write_json(
                 &mut stream,
                 "400 Bad Request",
@@ -785,6 +817,19 @@ fn write_json(
     )
 }
 
+fn write_cors_preflight(stream: &mut TcpStream) -> std::io::Result<()> {
+    let header = "HTTP/1.1 204 No Content\r\n\
+Access-Control-Allow-Origin: *\r\n\
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n\
+Access-Control-Allow-Headers: Authorization, Content-Type, Accept, Mcp-Session-Id, Mcp-Protocol-Version, Last-Event-ID\r\n\
+Access-Control-Expose-Headers: Mcp-Session-Id, Mcp-Protocol-Version, ETag\r\n\
+Access-Control-Max-Age: 600\r\n\
+Content-Length: 0\r\n\
+Connection: close\r\n\r\n";
+    stream.write_all(header.as_bytes())?;
+    stream.flush()
+}
+
 fn write_response(
     stream: &mut TcpStream,
     status: &str,
@@ -797,7 +842,7 @@ fn write_response(
         None => String::new(),
     };
     let header = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nCache-Control: no-store\r\n{session_hdr}Content-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Expose-Headers: Mcp-Session-Id, Mcp-Protocol-Version, ETag\r\n{session_hdr}Content-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     );
     stream.write_all(header.as_bytes())?;

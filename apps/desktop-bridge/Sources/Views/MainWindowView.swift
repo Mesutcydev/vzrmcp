@@ -69,12 +69,13 @@ struct MainWindowView: View {
         NavigationSplitView {
             SidebarListView(
                 selection: selectionBinding,
+                enabledToolCount: controller.toolPacks.totalEnabledTools,
                 pendingApprovalCount: controller.approvals.pending.count,
                 vmRunning: controller.vmStore.vm.isRunning,
                 isBridgeRunning: controller.isRunning,
                 port: controller.port
             )
-            .navigationSplitViewColumnWidth(min: 180, ideal: 205, max: 240)
+            .navigationSplitViewColumnWidth(min: VZ.Layout.sidebarMin, ideal: VZ.Layout.sidebarIdeal, max: VZ.Layout.sidebarMax)
         } detail: {
             VStack(spacing: 0) {
                 if !controller.approvals.pending.isEmpty && controller.selectedSection != .approvals {
@@ -90,7 +91,7 @@ struct MainWindowView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .overlay(alignment: .bottom) {
-                ToastBanner(message: controller.toast)
+                VZToast(message: controller.toast)
             }
         }
         .toolbar {
@@ -119,7 +120,7 @@ struct MainWindowView: View {
                 controller.setMainWindowVisible(visible)
             }
         )
-        .frame(minWidth: 740, minHeight: 520)
+        .frame(minWidth: VZ.Layout.windowMinWidth, minHeight: VZ.Layout.windowMinHeight)
         .onAppear {
             controller.setMainWindowVisible(true)
             Task {
@@ -142,6 +143,7 @@ struct MainWindowView: View {
 
 private struct SidebarListView: View {
     @Binding var selection: SidebarSection?
+    let enabledToolCount: Int
     let pendingApprovalCount: Int
     let vmRunning: Bool
     let isBridgeRunning: Bool
@@ -150,6 +152,8 @@ private struct SidebarListView: View {
     var body: some View {
         List(selection: $selection) {
             Section("Workspace") {
+                sidebarRow(.tools)
+                    .badge(enabledToolCount > 0 ? String(enabledToolCount) : "")
                 sidebarRow(.overview)
                     .badge(vmRunning ? "On" : "")
                 sidebarRow(.phone)
@@ -194,6 +198,8 @@ private struct DetailSectionRouter: View {
 
     var body: some View {
         switch controller.selectedSection {
+        case .tools:
+            ToolsView(controller: controller, toolPacks: controller.toolPacks)
         case .overview:
             OverviewVMView(controller: controller, vmStore: controller.vmStore)
         case .phone:
@@ -258,44 +264,16 @@ private struct PendingApprovalsInlineBanner: View {
     let onReview: () -> Void
 
     var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "hand.raised.fill")
-                .foregroundStyle(.orange)
-            Text(count == 1 ? "1 agent action awaiting approval:" : "\(count) agent actions awaiting approval:")
-                .font(.callout.weight(.semibold))
-            Text(firstReason)
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-            Spacer()
+        VZBanner(
+            status: .caution,
+            title: count == 1 ? "1 agent action awaiting approval" : "\(count) agent actions awaiting approval",
+            message: firstReason
+        ) {
             Button("Review", action: onReview)
                 .buttonStyle(.borderedProminent)
                 .tint(.orange)
                 .controlSize(.small)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
-        .background(Color.orange.opacity(0.10))
-    }
-}
-
-// MARK: - Isolated Toast Overlay
-
-private struct ToastBanner: View {
-    let message: String?
-
-    var body: some View {
-        if let message {
-            Text(message)
-                .font(.callout.weight(.medium))
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .background(.regularMaterial, in: Capsule())
-                .overlay(Capsule().strokeBorder(Color(nsColor: .separatorColor), lineWidth: 0.75))
-                .shadow(color: .black.opacity(0.14), radius: 8, x: 0, y: 3)
-                .padding(.bottom, 16)
-                .transition(.move(edge: .bottom).combined(with: .opacity))
-                .allowsHitTesting(false)
-        }
+        .padding(VZ.Space.sm)
     }
 }

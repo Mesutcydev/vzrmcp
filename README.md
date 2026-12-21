@@ -1,22 +1,39 @@
 # vzrmcp
 
-**Clean-room, local-first iPhone phone-use engine & cross-platform bridge** — zero-dependency Rust core, native macOS & Linux ON/OFF desktop apps with embedded Live Console, Streamable HTTP MCP (`2025-06-18`), deterministic 4-tier Policy Firewall, and strict App Store vs. Sideload Swift target isolation.
+**Universal local MCP tool hub for iOS AI agent apps & clean-room phone-use engine** — zero-dependency Rust core, Bonjour `_mcp._tcp` discovery, toggleable Tool Packs (Web Research, Mac Workspace, Linux Sandbox & Browser, Phone Control), native macOS 15+ SwiftUI hub, deterministic 4-tier Policy Firewall, App-Store-safe **`LocalMCPKit`** Swift 6 package for iOS, and Developer ID notarization pipeline.
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-2ea44f.svg)](LICENSE)
 [![Rust: Zero-Deps](https://img.shields.io/badge/rust-zero%20external%20deps-f74c00.svg)](crates/phonecore)
-[![Swift: 6.0+](https://img.shields.io/badge/swift-6.0%2B-F05138.svg)](apple/PhoneUseKit)
-[![MCP: 2025-06-18](https://img.shields.io/badge/MCP-Streamable%20HTTP%20%2B%20stdio-3b82f6.svg)](docs/PROTOCOL.md)
+[![Swift: 6.0+](https://img.shields.io/badge/swift-6.0%2B-F05138.svg)](apple/LocalMCPKit)
+[![MCP: 2025-11-25](https://img.shields.io/badge/MCP-Streamable%20HTTP%20%2B%20stdio-3b82f6.svg)](docs/PROTOCOL.md)
 [![Platforms: macOS | Linux | iOS](https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20iOS-34d399.svg)](#platform-support)
 
-> **New to developer tools?** Start with the plain-English, zero-jargon walkthrough: **[How to Use vzrmcp (Step-by-Step Guide)](docs/HOW_TO_USE.md)**.
+> **New to developer tools?** Start with **[How to Use vzrmcp](docs/HOW_TO_USE.md)**.
+> **Building an iOS AI agent app?** Embed **[`apple/LocalMCPKit`](apple/LocalMCPKit/README.md)** (zero dependencies, 100% App-Store-safe).
+> **Shipping macOS builds?** See **[Developer ID & Notarization Guide](docs/DISTRIBUTION.md)**.
 
-## Downloads (`v0.9.0`)
+## Universal Tool Packs (`v1.0.0`)
+
+On-device iOS models (3B–8B) have tight context windows. Toggle packs individually in **vzrmcp → Tools** (persisted in `~/Library/Application Support/vzrmcp/config.json`) to expose only what each agent needs:
+
+| Pack | Tools | Safety & Notes |
+| :--- | :--- | :--- |
+| **Web Research** | `web_search`, `web_fetch` | SSRF-protected (public IPs only, DNS-pinned every hop), HTML → compact Markdown |
+| **Mac Workspace** | `mac_list_files`, `mac_read_file`, `mac_search_files`, `mac_write_file`, `mac_clipboard_read`, `mac_clipboard_write`, `mac_run_shortcut`, `mac_notify` | Strictly confined to user-shared folders (canonical symlink guard); writes & Shortcuts require Policy Firewall approval |
+| **Linux Sandbox & Browser** | `vm_*`, `browser_*`, `vm_task` | Apple `container` arm64 micro-VM with Python 3.12 & headless Chromium |
+| **Phone Control** | `phone_*` | iPhone Mirroring, CoreDevice & Simulator automation behind the 4-tier Policy Firewall |
+
+**Zero-config discovery**: When Wi-Fi LAN access is on, `vzrmcp` advertises `_mcp._tcp` over Bonjour with TXT metadata (`path=/mcp`, `version=1.0.0`, `packs=...`) and exposes unauthenticated capability metadata at `GET /api/v1/discovery`.
+
+## Downloads (`v1.0.0`)
 
 | Download | Platform | What's Inside |
 | :--- | :--- | :--- |
-| **[`Vezir-sideload-universal-1.0-81.ipa`](https://github.com/Mesutcydev/vzrmcp/releases/download/v0.2.0/Vezir-sideload-universal-1.0-81.ipa)** | **iOS 27+ (Sideload)** | Clean universal IPA (no restricted entitlements, 1 App ID, no ExtensionKit issues) — works with AltStore, SideStore, Sideloadly, Feather & Free Apple IDs |
-| **[`vzrmcp-macOS-v0.9.0.zip`](https://github.com/Mesutcydev/vzrmcp/releases/download/v0.9.0/vzrmcp-macOS-v0.9.0.zip)** | macOS 15+ (Apple Silicon) | Ready-to-run `vzrmcp.app` — **unified native macOS 15 SwiftUI app** (`NavigationSplitView`, unified toolbar with device picker, native `Settings` `⌘,`, vibrant `MenuBarExtra`), near-zero idle CPU via SSE push events & cached `container`/`xcrun` probes, `O(N)` JSON parser, Linux VM sandbox (Python 3.12 + threaded Playwright Chromium with direct JPEG & trackpad scroll), Policy Firewall approvals with notifications, and QR pairing |
-| **[`SHA256SUMS.txt`](https://github.com/Mesutcydev/vzrmcp/releases/download/v0.9.0/SHA256SUMS.txt)** | All | SHA-256 verification checksums |
+| **[`vzrmcp-v1.0.0-arm64.dmg`](https://github.com/Mesutcydev/vzrmcp/releases/download/v1.0.0/vzrmcp-v1.0.0-arm64.dmg)** | **macOS 15+ (Apple Silicon)** | **Apple Notarized & Stapled** installer DMG (Developer ID signed, Hardened Runtime, zero Gatekeeper warnings) — drag `vzrmcp.app` to Applications |
+| **[`vzrmcp-v1.0.0-arm64.zip`](https://github.com/Mesutcydev/vzrmcp/releases/download/v1.0.0/vzrmcp-v1.0.0-arm64.zip)** | macOS 15+ (Apple Silicon) | Notarized & stapled `vzrmcp.app` archive |
+| **[`LocalMCPKit-v1.0.0-handoff.zip`](https://github.com/Mesutcydev/vzrmcp/releases/download/v1.0.0/LocalMCPKit-v1.0.0-handoff.zip)** | **iOS 18+ / macOS 15+ (Swift 6)** | Standalone **App-Store-safe** `LocalMCPKit` SwiftPM package + `HANDOFF.md` developer integration guide (Bonjour `_mcp._tcp`, pairing parser, Streamable HTTP MCP client, SwiftUI picker) |
+| **[`Vezir-sideload-universal-1.0-81.ipa`](https://github.com/Mesutcydev/vzrmcp/releases/download/v0.2.0/Vezir-sideload-universal-1.0-81.ipa)** | iOS 27+ (Sideload) | Optional sideload IPA (AltStore, SideStore, Sideloadly, Feather & Free Apple IDs) |
+| **[`SHA256SUMS.txt`](https://github.com/Mesutcydev/vzrmcp/releases/download/v1.0.0/SHA256SUMS.txt)** | All | SHA-256 verification checksums |
 
 
 ![vzrmcp macOS app](docs/screenshots/watchtower.jpg)
