@@ -1,0 +1,1337 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>vzrmcp — Universal Local MCP Hub &amp; Safe Phone-Use Engine</title>
+  <meta
+    name="description"
+    content="Zero-dependency Rust MCP hub for iOS AI agents and desktop assistants: Web Research, Mac Workspace, Docker-free Apple Container Linux VM + Chromium, and iPhone control behind a 4-tier Policy Firewall."
+  />
+  <meta property="og:title" content="vzrmcp — Universal Local MCP Hub for AI Agents" />
+  <meta property="og:description" content="Connect Vezir, Claude Code, Codex, and Cursor to 34 modular MCP tools over local Wi-Fi — with local PII redaction, Apple container Linux VM, and a human-in-the-loop Policy Firewall." />
+  <meta property="og:image" content="screenshots/watchtower.jpg" />
+  <meta property="og:type" content="website" />
+  <link rel="icon" type="image/png" href="assets/app-icon.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap"
+    rel="stylesheet"
+  />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+
+  <!-- =====================================================================
+       TOP NAVIGATION BAR
+       ===================================================================== -->
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a class="brand" href="#top" aria-label="vzrmcp home">
+        <span class="brand-tile" aria-hidden="true">
+          <!-- Exact 11×9 Framed Twin-Clasp Bond Box Dot Matrix -->
+          <svg width="22" height="18" viewBox="0 0 11 9" fill="none">
+            <!-- Row 0: ...WWWWW... -->
+            <circle cx="3.5" cy="0.5" r="0.34" fill="#FFFFFF"/><circle cx="4.5" cy="0.5" r="0.34" fill="#FFFFFF"/><circle cx="5.5" cy="0.5" r="0.34" fill="#FFFFFF"/><circle cx="6.5" cy="0.5" r="0.34" fill="#FFFFFF"/><circle cx="7.5" cy="0.5" r="0.34" fill="#FFFFFF"/>
+            <!-- Row 1: ...W...W... -->
+            <circle cx="3.5" cy="1.5" r="0.34" fill="#FFFFFF"/><circle cx="7.5" cy="1.5" r="0.34" fill="#FFFFFF"/>
+            <!-- Row 2: WWWWWWWWWWW -->
+            <circle cx="0.5" cy="2.5" r="0.34" fill="#FFFFFF"/><circle cx="1.5" cy="2.5" r="0.34" fill="#FFFFFF"/><circle cx="2.5" cy="2.5" r="0.34" fill="#FFFFFF"/><circle cx="3.5" cy="2.5" r="0.34" fill="#FFFFFF"/><circle cx="4.5" cy="2.5" r="0.34" fill="#FFFFFF"/><circle cx="5.5" cy="2.5" r="0.34" fill="#FFFFFF"/><circle cx="6.5" cy="2.5" r="0.34" fill="#FFFFFF"/><circle cx="7.5" cy="2.5" r="0.34" fill="#FFFFFF"/><circle cx="8.5" cy="2.5" r="0.34" fill="#FFFFFF"/><circle cx="9.5" cy="2.5" r="0.34" fill="#FFFFFF"/><circle cx="10.5" cy="2.5" r="0.34" fill="#FFFFFF"/>
+            <!-- Row 3: WWWWWWWWWWW -->
+            <circle cx="0.5" cy="3.5" r="0.34" fill="#FFFFFF"/><circle cx="1.5" cy="3.5" r="0.34" fill="#FFFFFF"/><circle cx="2.5" cy="3.5" r="0.34" fill="#FFFFFF"/><circle cx="3.5" cy="3.5" r="0.34" fill="#FFFFFF"/><circle cx="4.5" cy="3.5" r="0.34" fill="#FFFFFF"/><circle cx="5.5" cy="3.5" r="0.34" fill="#FFFFFF"/><circle cx="6.5" cy="3.5" r="0.34" fill="#FFFFFF"/><circle cx="7.5" cy="3.5" r="0.34" fill="#FFFFFF"/><circle cx="8.5" cy="3.5" r="0.34" fill="#FFFFFF"/><circle cx="9.5" cy="3.5" r="0.34" fill="#FFFFFF"/><circle cx="10.5" cy="3.5" r="0.34" fill="#FFFFFF"/>
+            <!-- Row 4: W.W..R..W.W -->
+            <circle cx="0.5" cy="4.5" r="0.34" fill="#FFFFFF"/><circle cx="2.5" cy="4.5" r="0.34" fill="#FFFFFF"/><circle cx="5.5" cy="4.5" r="0.41" fill="#D71921"/><circle cx="8.5" cy="4.5" r="0.34" fill="#FFFFFF"/><circle cx="10.5" cy="4.5" r="0.34" fill="#FFFFFF"/>
+            <!-- Row 5 & 6: W.........W -->
+            <circle cx="0.5" cy="5.5" r="0.34" fill="#FFFFFF"/><circle cx="10.5" cy="5.5" r="0.34" fill="#FFFFFF"/>
+            <circle cx="0.5" cy="6.5" r="0.34" fill="#FFFFFF"/><circle cx="10.5" cy="6.5" r="0.34" fill="#FFFFFF"/>
+            <!-- Row 7 & 8: WWWWWWWWWWW -->
+            <circle cx="0.5" cy="7.5" r="0.34" fill="#FFFFFF"/><circle cx="1.5" cy="7.5" r="0.34" fill="#FFFFFF"/><circle cx="2.5" cy="7.5" r="0.34" fill="#FFFFFF"/><circle cx="3.5" cy="7.5" r="0.34" fill="#FFFFFF"/><circle cx="4.5" cy="7.5" r="0.34" fill="#FFFFFF"/><circle cx="5.5" cy="7.5" r="0.34" fill="#FFFFFF"/><circle cx="6.5" cy="7.5" r="0.34" fill="#FFFFFF"/><circle cx="7.5" cy="7.5" r="0.34" fill="#FFFFFF"/><circle cx="8.5" cy="7.5" r="0.34" fill="#FFFFFF"/><circle cx="9.5" cy="7.5" r="0.34" fill="#FFFFFF"/><circle cx="10.5" cy="7.5" r="0.34" fill="#FFFFFF"/>
+            <circle cx="0.5" cy="8.5" r="0.34" fill="#FFFFFF"/><circle cx="1.5" cy="8.5" r="0.34" fill="#FFFFFF"/><circle cx="2.5" cy="8.5" r="0.34" fill="#FFFFFF"/><circle cx="3.5" cy="8.5" r="0.34" fill="#FFFFFF"/><circle cx="4.5" cy="8.5" r="0.34" fill="#FFFFFF"/><circle cx="5.5" cy="8.5" r="0.34" fill="#FFFFFF"/><circle cx="6.5" cy="8.5" r="0.34" fill="#FFFFFF"/><circle cx="7.5" cy="8.5" r="0.34" fill="#FFFFFF"/><circle cx="8.5" cy="8.5" r="0.34" fill="#FFFFFF"/><circle cx="9.5" cy="8.5" r="0.34" fill="#FFFFFF"/><circle cx="10.5" cy="8.5" r="0.34" fill="#FFFFFF"/>
+          </svg>
+        </span>
+        <span>vzrmcp</span>
+        <span class="brand-version">v1.0.0</span>
+      </a>
+
+      <nav class="nav-links" aria-label="Primary navigation">
+        <a href="#how-it-works">How It Works</a>
+        <a href="#screenshots">Screenshots</a>
+        <a href="#tool-packs">Tool Packs</a>
+        <a href="#safety">Safety</a>
+        <a href="#quickstart">Quick Start</a>
+        <a href="#reference">Reference</a>
+      </nav>
+
+      <div class="topbar-actions">
+        <button id="themeToggle" class="theme-toggle" type="button" aria-label="Toggle Light or Dark Field Unit theme">
+          <span id="themeLed" class="led amber"></span>
+          <span id="themeLabel">STONE</span>
+        </button>
+        <a class="btn btn-sm" href="https://github.com/Mesutcydev/vzrmcp" target="_blank" rel="noopener">GitHub</a>
+        <a class="btn btn-sm btn-beacon" href="#downloads">Download</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- ===================================================================
+         HERO SECTION
+         =================================================================== -->
+    <section class="hero">
+      <div class="container">
+        <div class="hero-grid">
+          <div>
+            <div class="hero-eyebrow">
+              <span class="pill green"><span class="led green"></span>v1.0.0 · APPLE NOTARIZED</span>
+              <span class="pill">MCP 2025-11-25</span>
+              <span class="pill">MIT LICENSE</span>
+            </div>
+
+            <h1>
+              Your Mac’s safe local toolbox for AI agents<span class="accent-dot">.</span>
+            </h1>
+
+            <p class="hero-lead">
+              <strong>vzrmcp</strong> connects iPhone AI apps (like <strong>Vezir</strong>) and desktop agents
+              (<strong>Claude Code</strong>, <strong>Codex</strong>, <strong>Cursor</strong>) to web research,
+              shared Mac folders, a Docker-free <strong>Linux VM + Chromium</strong>, and <strong>iPhone automation</strong> —
+              all over local Wi-Fi, with automatic secret scrubbing and a human-in-the-loop Safety Firewall.
+            </p>
+
+            <div class="hero-cta">
+              <a class="btn btn-beacon" href="https://github.com/Mesutcydev/vzrmcp/releases/download/v1.0.0/vzrmcp-v1.0.0-arm64.dmg">
+                Download for macOS (Apple Silicon)
+              </a>
+              <a class="btn" href="#screenshots">See Screenshots</a>
+              <a class="btn" href="https://github.com/Mesutcydev/vzrmcp" target="_blank" rel="noopener">View Source</a>
+            </div>
+
+            <div class="hero-trust">
+              <span><span class="led green"></span>Zero external Rust deps</span>
+              <span><span class="led blue"></span>Bonjour <code>_mcp._tcp</code> discovery</span>
+              <span><span class="led crimson"></span>100% App-Store-safe iOS kit</span>
+            </div>
+          </div>
+
+          <!-- Recessed Hardware Telemetry LCD -->
+          <div class="lcd-panel hero-lcd" aria-label="vzrmcp hardware telemetry summary">
+            <div class="lcd-head">
+              <div class="lcd-brand">
+                <img src="assets/app-icon.png" alt="vzrmcp Dot-Matrix Bond Box app icon" width="44" height="44" />
+                <div>
+                  <div class="silkscreen on-dark">VZRMCP · FIELD UNIT</div>
+                  <div style="font-size:13px;color:var(--lcd-dim);margin-top:2px;">Universal Local MCP Hub</div>
+                </div>
+              </div>
+              <span class="pill on-dark"><span class="led green"></span>LIVE :7740</span>
+            </div>
+
+            <div class="dot-rule on-dark"></div>
+
+            <div class="lcd-metrics">
+              <div>
+                <div class="silkscreen on-dark">MCP TOOLS</div>
+                <div class="lcd-metric-val">34</div>
+              </div>
+              <div>
+                <div class="silkscreen on-dark">TOOL PACKS</div>
+                <div class="lcd-metric-val">4</div>
+              </div>
+              <div>
+                <div class="silkscreen on-dark">RUST DEPS</div>
+                <div class="lcd-metric-val">0</div>
+              </div>
+              <div>
+                <div class="silkscreen on-dark">IDLE CPU</div>
+                <div class="lcd-metric-val">0.0%</div>
+              </div>
+            </div>
+
+            <div class="lcd-packs-mini">
+              <div class="lcd-mini-item">
+                <div>
+                  <strong>Web Research</strong>
+                  <span>2 tools · ~240 tok</span>
+                </div>
+                <span class="led green"></span>
+              </div>
+              <div class="lcd-mini-item">
+                <div>
+                  <strong>Mac Workspace</strong>
+                  <span>8 tools · ~720 tok</span>
+                </div>
+                <span class="led green"></span>
+              </div>
+              <div class="lcd-mini-item">
+                <div>
+                  <strong>Linux VM + Browser</strong>
+                  <span>14 tools · ~1.5K tok</span>
+                </div>
+                <span class="led amber"></span>
+              </div>
+              <div class="lcd-mini-item">
+                <div>
+                  <strong>Phone Control</strong>
+                  <span>10 tools · ~1.6K tok</span>
+                </div>
+                <span class="led crimson"></span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Hero Annotated Live Screenshot -->
+        <div class="hero-stage">
+          <div class="window-frame">
+            <div class="window-chrome">
+              <div class="traffic-lights" aria-hidden="true"><i></i><i></i><i></i></div>
+              <span>vzrmcp · LIVE CONSOLE + GUARD QUEUE · :7740</span>
+              <span>CLICK IMAGE TO ZOOM</span>
+            </div>
+            <button class="shot-trigger" type="button" data-open-lightbox="0" aria-label="Zoom into Live Console screenshot">
+              <img src="screenshots/watchtower.jpg" alt="vzrmcp Live Console showing iPhone screen, event feed with local secret redaction, and Policy Firewall Guard Queue pausing a medium-risk tap on Send" />
+              <span class="shot-zoom-badge">⤢ Full resolution</span>
+            </button>
+            <div class="callout-strip">
+              <div class="callout-item">
+                <span class="callout-num">01 · LEFT PANE · EVENT FEED</span>
+                <h3>Secrets scrubbed locally</h3>
+                <p>One-time codes, emails, payment cards, and API keys are masked before leaving your computer.</p>
+              </div>
+              <div class="callout-item">
+                <span class="callout-num">02 · CENTER · LIVE VIEWPORT</span>
+                <h3>0..1000 resolution-free grid</h3>
+                <p>Works across CoreDevice, Continuity Mirror, and Simulator with 4×8 regional tile change diffs.</p>
+              </div>
+              <div class="callout-item">
+                <span class="callout-num">03 · RIGHT PANE · GUARD QUEUE</span>
+                <h3>Human-in-the-loop Firewall</h3>
+                <p>Risky taps (Send, Pay, Delete, Passwords) freeze until you click Approve — verified against frame drift.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <div class="container"><div class="dot-rule"></div></div>
+
+    <!-- ===================================================================
+         HOW IT WORKS — PLAIN ENGLISH + ARCHITECTURE DIAGRAM
+         =================================================================== -->
+    <section id="how-it-works" class="section">
+      <div class="container">
+        <div class="section-header">
+          <span class="silkscreen"><span class="led crimson"></span>PLAIN-ENGLISH OVERVIEW</span>
+          <h2>How vzrmcp works in 3 simple steps</h2>
+          <p>
+            You don’t need Docker, Python toolchains, or cloud proxies. Think of <strong>vzrmcp</strong> as a
+            safety-locked remote bridge sitting quietly in your Mac’s menu bar (or on Linux).
+          </p>
+        </div>
+
+        <div class="steps-grid">
+          <article class="card step-card">
+            <div class="step-head">
+              <span class="step-num">STEP 01</span>
+              <span class="led green"></span>
+            </div>
+            <h3>Turn it ON &amp; pair over Wi-Fi</h3>
+            <p>
+              Flip one switch in <code>vzrmcp.app</code>. Your iPhone finds it automatically via Bonjour
+              (<code>_mcp._tcp</code>) or scans a single-use 180-second QR code with a 6-digit match check —
+              each paired device gets its own revocable token.
+            </p>
+          </article>
+
+          <article class="card step-card">
+            <div class="step-head">
+              <span class="step-num">STEP 02</span>
+              <span class="led blue"></span>
+            </div>
+            <h3>Enable only the packs you need</h3>
+            <p>
+              Small on-device models (3B–8B) have tight context windows. Toggle Web, Mac Workspace, Linux VM,
+              or Phone Control independently so your AI only loads the tool schemas required for the job.
+            </p>
+          </article>
+
+          <article class="card step-card">
+            <div class="step-head">
+              <span class="step-num">STEP 03</span>
+              <span class="led crimson"></span>
+            </div>
+            <h3>Every action passes the Firewall</h3>
+            <p>
+              Private fields and OTPs are scrubbed locally first. Safe reads run immediately, while sensitive actions
+              (sending messages, writing Mac files, running Shortcuts, payments) pause for your 1-tap Approve/Reject.
+            </p>
+          </article>
+        </div>
+
+        <!-- Clean Visual System Architecture SVG -->
+        <div class="card arch-card">
+          <div class="arch-header">
+            <div>
+              <span class="silkscreen">SYSTEM ARCHITECTURE</span>
+              <h3 style="margin:4px 0 0;font-size:1.15rem;">One zero-dependency Rust core, pluggable transports &amp; strict isolation</h3>
+            </div>
+            <span class="pill">Streamable HTTP · stdio · REST · SSE</span>
+          </div>
+
+          <div class="arch-svg-wrap">
+            <svg class="arch-svg" viewBox="0 0 980 350" fill="none" role="img" aria-label="vzrmcp system architecture diagram showing clients connecting through the Rust policy firewall and PII redactor to 4 tool packs and pluggable transports">
+              <defs>
+                <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="var(--ink-tertiary)" />
+                </marker>
+                <marker id="arrow-red" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="var(--beacon)" />
+                </marker>
+              </defs>
+
+              <!-- Column 1: Clients -->
+              <rect x="12" y="14" width="232" height="322" rx="12" fill="var(--card)" stroke="var(--hairline-strong)" />
+              <text x="28" y="38" fill="var(--ink-tertiary)" font-family="JetBrains Mono, monospace" font-size="10.5" font-weight="700" letter-spacing="1.2">1. AI CLIENTS &amp; APPS</text>
+
+              <rect x="26" y="54" width="204" height="72" rx="9" fill="var(--inset)" stroke="var(--hairline)" />
+              <circle cx="42" cy="76" r="4" fill="var(--led-green)" />
+              <text x="54" y="80" fill="var(--ink)" font-family="Inter, sans-serif" font-size="13" font-weight="700">Vezir &amp; iOS Apps</text>
+              <text x="42" y="100" fill="var(--ink-secondary)" font-family="JetBrains Mono, monospace" font-size="10.5">LocalMCPKit · Bonjour</text>
+              <text x="42" y="115" fill="var(--ink-tertiary)" font-family="JetBrains Mono, monospace" font-size="10">v2 QR + Streamable HTTP</text>
+
+              <rect x="26" y="138" width="204" height="72" rx="9" fill="var(--inset)" stroke="var(--hairline)" />
+              <circle cx="42" cy="160" r="4" fill="var(--led-info)" />
+              <text x="54" y="164" fill="var(--ink)" font-family="Inter, sans-serif" font-size="13" font-weight="700">Desktop AI Agents</text>
+              <text x="42" y="184" fill="var(--ink-secondary)" font-family="JetBrains Mono, monospace" font-size="10.5">Claude Code · Codex · Cursor</text>
+              <text x="42" y="199" fill="var(--ink-tertiary)" font-family="JetBrains Mono, monospace" font-size="10">phoned mcp (stdio / HTTP)</text>
+
+              <rect x="26" y="222" width="204" height="98" rx="9" fill="var(--inset)" stroke="var(--hairline)" />
+              <circle cx="42" cy="244" r="4" fill="var(--beacon)" />
+              <text x="54" y="248" fill="var(--ink)" font-family="Inter, sans-serif" font-size="13" font-weight="700">Native Bridge UI</text>
+              <text x="42" y="268" fill="var(--ink-secondary)" font-family="JetBrains Mono, monospace" font-size="10.5">macOS SwiftUI (MenuBar)</text>
+              <text x="42" y="284" fill="var(--ink-secondary)" font-family="JetBrains Mono, monospace" font-size="10.5">Linux GTK + systemd</text>
+              <text x="42" y="302" fill="var(--ink-tertiary)" font-family="JetBrains Mono, monospace" font-size="10">0.0% idle CPU via SSE</text>
+
+              <!-- Column 2: Clean-Room Rust Core -->
+              <rect x="288" y="14" width="388" height="322" rx="12" fill="var(--lcd-bg)" stroke="var(--lcd-rim)" stroke-width="1.2" />
+              <text x="306" y="38" fill="var(--lcd-dim)" font-family="JetBrains Mono, monospace" font-size="10.5" font-weight="700" letter-spacing="1.2">2. RUST ENGINE (PHONECORE + PHONED)</text>
+              <rect x="576" y="24" width="84" height="20" rx="10" fill="rgba(45,184,76,0.16)" stroke="rgba(45,184,76,0.45)" />
+              <text x="588" y="37" fill="#2DB84C" font-family="JetBrains Mono, monospace" font-size="9.5" font-weight="700">ZERO DEPS</text>
+
+              <rect x="306" y="54" width="352" height="54" rx="9" fill="var(--lcd-surface)" stroke="var(--lcd-hairline)" />
+              <text x="320" y="75" fill="#F2F2F0" font-family="Inter, sans-serif" font-size="12.5" font-weight="700">Control Plane &amp; Per-Client Auth</text>
+              <text x="320" y="94" fill="#97979E" font-family="JetBrains Mono, monospace" font-size="10.5">POST /mcp · stdio · REST · vzc_ tokens · Rate Limits</text>
+
+              <rect x="306" y="120" width="352" height="62" rx="9" fill="rgba(255,59,48,0.11)" stroke="rgba(255,59,48,0.45)" />
+              <circle cx="322" cy="141" r="4" fill="#FF3B30" />
+              <text x="334" y="145" fill="#FFFFFF" font-family="Inter, sans-serif" font-size="12.5" font-weight="700">Deterministic 4-Tier Policy Firewall</text>
+              <text x="320" y="166" fill="#D5D5DC" font-family="JetBrains Mono, monospace" font-size="10.5">SAFE · LOW · MEDIUM · HIGH + Anti-TOCTOU Frame Lock</text>
+
+              <rect x="306" y="194" width="352" height="58" rx="9" fill="var(--lcd-surface)" stroke="var(--lcd-hairline)" />
+              <circle cx="322" cy="215" r="4" fill="#F59E0B" />
+              <text x="334" y="219" fill="#F2F2F0" font-family="Inter, sans-serif" font-size="12.5" font-weight="700">Local PII &amp; Secret Redactor</text>
+              <text x="320" y="238" fill="#97979E" font-family="JetBrains Mono, monospace" font-size="10.5">Scrubs OTPs · Luhn Cards · API Keys · Emails · Passwords</text>
+
+              <rect x="306" y="264" width="352" height="56" rx="9" fill="var(--lcd-surface)" stroke="var(--lcd-hairline)" />
+              <circle cx="322" cy="285" r="4" fill="#60A5FA" />
+              <text x="334" y="289" fill="#F2F2F0" font-family="Inter, sans-serif" font-size="12.5" font-weight="700">4×8 Tile Hasher · Playbook IR · Pack Router</text>
+              <text x="320" y="308" fill="#97979E" font-family="JetBrains Mono, monospace" font-size="10.5">Localized diffs · 0-token recipe replay · Tool Pack gating</text>
+
+              <!-- Column 3: 4 Capabilities -->
+              <rect x="720" y="14" width="248" height="322" rx="12" fill="var(--card)" stroke="var(--hairline-strong)" />
+              <text x="736" y="38" fill="var(--ink-tertiary)" font-family="JetBrains Mono, monospace" font-size="10.5" font-weight="700" letter-spacing="1.2">3. MODULAR TOOL PACKS</text>
+
+              <rect x="734" y="54" width="220" height="58" rx="9" fill="var(--inset)" stroke="var(--hairline)" />
+              <text x="748" y="76" fill="var(--ink)" font-family="Inter, sans-serif" font-size="12.5" font-weight="700">Web Research (2)</text>
+              <text x="748" y="96" fill="var(--ink-secondary)" font-family="JetBrains Mono, monospace" font-size="10">SSRF guard · HTML → Markdown</text>
+
+              <rect x="734" y="122" width="220" height="58" rx="9" fill="var(--inset)" stroke="var(--hairline)" />
+              <text x="748" y="144" fill="var(--ink)" font-family="Inter, sans-serif" font-size="12.5" font-weight="700">Mac Workspace (8)</text>
+              <text x="748" y="164" fill="var(--ink-secondary)" font-family="JetBrains Mono, monospace" font-size="10">Shared folders · Clipboard · Shortcuts</text>
+
+              <rect x="734" y="190" width="220" height="62" rx="9" fill="var(--inset)" stroke="var(--hairline)" />
+              <text x="748" y="212" fill="var(--ink)" font-family="Inter, sans-serif" font-size="12.5" font-weight="700">Linux VM &amp; Browser (14)</text>
+              <text x="748" y="230" fill="var(--ink-secondary)" font-family="JetBrains Mono, monospace" font-size="10">Apple container arm64 · Python 3.12</text>
+              <text x="748" y="243" fill="var(--ink-tertiary)" font-family="JetBrains Mono, monospace" font-size="9.8">Playwright Chromium · No Docker</text>
+
+              <rect x="734" y="262" width="220" height="58" rx="9" fill="var(--inset)" stroke="var(--hairline)" />
+              <text x="748" y="284" fill="var(--ink)" font-family="Inter, sans-serif" font-size="12.5" font-weight="700">Phone Control (10)</text>
+              <text x="748" y="304" fill="var(--ink-secondary)" font-family="JetBrains Mono, monospace" font-size="10">CoreDevice · Mirror · Simulator · HID</text>
+
+              <!-- Connecting Arrows -->
+              <path d="M 244 90 L 286 90" stroke="var(--ink-tertiary)" stroke-width="1.8" marker-end="url(#arrow)" />
+              <path d="M 244 174 L 286 150" stroke="var(--ink-tertiary)" stroke-width="1.8" marker-end="url(#arrow)" />
+              <path d="M 244 268 L 286 240" stroke="var(--beacon)" stroke-width="1.8" marker-end="url(#arrow-red)" />
+
+              <path d="M 676 88 L 718 83" stroke="var(--ink-tertiary)" stroke-width="1.8" marker-end="url(#arrow)" />
+              <path d="M 676 151 L 718 151" stroke="var(--ink-tertiary)" stroke-width="1.8" marker-end="url(#arrow)" />
+              <path d="M 676 221 L 718 221" stroke="var(--ink-tertiary)" stroke-width="1.8" marker-end="url(#arrow)" />
+              <path d="M 676 291 L 718 291" stroke="var(--ink-tertiary)" stroke-width="1.8" marker-end="url(#arrow)" />
+            </svg>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <div class="container"><div class="dot-rule"></div></div>
+
+    <!-- ===================================================================
+         SCREENSHOTS & INTERACTIVE TOUR
+         =================================================================== -->
+    <section id="screenshots" class="section">
+      <div class="container">
+        <div class="section-header">
+          <span class="silkscreen"><span class="led green"></span>PRODUCT TOUR · REAL SCREENSHOTS</span>
+          <h2>See vzrmcp in action</h2>
+          <p>
+            Inspect the live console, the Docker-free Linux VM browser sandbox, and local GGUF model hosting.
+            Click any screenshot to inspect it full-screen.
+          </p>
+        </div>
+
+        <div class="gallery-tabs" role="tablist" aria-label="vzrmcp screenshots">
+          <button class="tab-btn active" type="button" role="tab" aria-selected="true" data-shot-tab="0">
+            <span class="led green"></span>01 · Live Console &amp; Guard
+          </button>
+          <button class="tab-btn" type="button" role="tab" aria-selected="false" data-shot-tab="1">
+            <span class="led blue"></span>02 · Linux VM &amp; Chromium
+          </button>
+          <button class="tab-btn" type="button" role="tab" aria-selected="false" data-shot-tab="2">
+            <span class="led amber"></span>03 · Local GGUF Models
+          </button>
+        </div>
+
+        <div class="gallery-showcase">
+          <div class="window-frame">
+            <div class="window-chrome">
+              <div class="traffic-lights" aria-hidden="true"><i></i><i></i><i></i></div>
+              <span id="galleryChrome">vzrmcp · LIVE CONSOLE · :7740</span>
+              <span>CLICK TO ZOOM</span>
+            </div>
+            <button class="shot-trigger" type="button" data-open-lightbox="current" aria-label="Open full-screen screenshot preview">
+              <img id="galleryImg" src="screenshots/watchtower.jpg" alt="vzrmcp screenshot" />
+              <span class="shot-zoom-badge">⤢ Expand</span>
+            </button>
+          </div>
+
+          <div class="card gallery-meta">
+            <div>
+              <span id="galleryEyebrow" class="silkscreen">01 · LIVE CONSOLE &amp; POLICY GUARD</span>
+              <h3 id="galleryTitle">Watch every tap live — and freeze risky actions before they run</h3>
+              <p id="galleryDesc">
+                The live console pairs an interactive iPhone viewport with a chronological Event Feed and the out-of-band Guard Queue.
+              </p>
+              <ul id="galleryBullets" class="check-list"></ul>
+            </div>
+
+            <div style="display:flex;gap:10px;flex-wrap:wrap;">
+              <button class="btn btn-primary btn-sm" type="button" data-open-lightbox="current">Inspect Full Resolution</button>
+              <a class="btn btn-sm" href="#quickstart">Try It in 30 Seconds</a>
+            </div>
+          </div>
+        </div>
+
+        <!-- All 3 Thumbnail Cards -->
+        <div class="gallery-thumbs">
+          <button class="thumb-card active" type="button" data-shot-thumb="0">
+            <div class="thumb-img-wrap">
+              <img src="screenshots/watchtower.jpg" alt="Live Console &amp; Guard Queue thumbnail" loading="lazy" />
+            </div>
+            <strong>01 · Live Console &amp; Guard Queue</strong>
+            <span>iPhone viewport, Event Feed, Anti-TOCTOU approval</span>
+          </button>
+
+          <button class="thumb-card" type="button" data-shot-thumb="1">
+            <div class="thumb-img-wrap">
+              <img src="screenshots/linuxvm.jpg" alt="Linux VM and Chromium browser thumbnail" loading="lazy" />
+            </div>
+            <strong>02 · Linux VM &amp; Headless Chromium</strong>
+            <span>Apple container arm64 Debian + Playwright browser</span>
+          </button>
+
+          <button class="thumb-card" type="button" data-shot-thumb="2">
+            <div class="thumb-img-wrap">
+              <img src="screenshots/models.jpg" alt="Local GGUF Models view thumbnail" loading="lazy" />
+            </div>
+            <strong>03 · Local GGUF Models over Wi-Fi</strong>
+            <span>Qwen2.5 models in isolated VMs on OpenAI /v1 API</span>
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <div class="container"><div class="dot-rule"></div></div>
+
+    <!-- ===================================================================
+         UNIVERSAL TOOL PACKS + INTERACTIVE 8K BUDGET CALCULATOR + 34-TOOL TABLE
+         =================================================================== -->
+    <section id="tool-packs" class="section">
+      <div class="container">
+        <div class="section-header">
+          <span class="silkscreen"><span class="led blue"></span>MODULAR TOOL PACKS · 34 MCP TOOLS</span>
+          <h2>Toggle packs to fit small on-device models</h2>
+          <p>
+            On-device iOS models (3B–8B) perform best with lean prompts. Try toggling the 4 packs below —
+            just like in <strong>vzrmcp → Tools</strong> — to watch the <strong>16-dot 8K model context meter</strong> update live.
+          </p>
+        </div>
+
+        <!-- Interactive Recessed LCD Context Meter -->
+        <div class="lcd-panel budget-lcd">
+          <div class="lcd-head">
+            <span class="silkscreen on-dark">INTERACTIVE CONTEXT BUDGET SIMULATOR</span>
+            <span id="statPct" class="pill on-dark">51% OF 8K BUDGET</span>
+          </div>
+          <div class="budget-top">
+            <div class="budget-stats">
+              <div>
+                <div class="silkscreen on-dark">EXPOSED TOOLS</div>
+                <div id="statTools" class="lcd-metric-val">34</div>
+              </div>
+              <div>
+                <div class="silkscreen on-dark">ACTIVE PACKS</div>
+                <div id="statPacks" class="lcd-metric-val">4/4</div>
+              </div>
+              <div>
+                <div class="silkscreen on-dark">CONTEXT EST.</div>
+                <div id="statTokens" class="lcd-metric-val">~4.2K</div>
+              </div>
+            </div>
+
+            <div class="dot-meter-block">
+              <span class="silkscreen on-dark">8K MODEL PROMPT METER (16 DOTS)</span>
+              <div id="dotMeter" class="dot-meter" aria-label="16-dot context budget meter">
+                <span class="dot-meter-pip"></span><span class="dot-meter-pip"></span><span class="dot-meter-pip"></span><span class="dot-meter-pip"></span>
+                <span class="dot-meter-pip"></span><span class="dot-meter-pip"></span><span class="dot-meter-pip"></span><span class="dot-meter-pip"></span>
+                <span class="dot-meter-pip"></span><span class="dot-meter-pip"></span><span class="dot-meter-pip"></span><span class="dot-meter-pip"></span>
+                <span class="dot-meter-pip"></span><span class="dot-meter-pip"></span><span class="dot-meter-pip"></span><span class="dot-meter-pip"></span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 4 Interactive Tool Pack Cards -->
+        <div class="packs-grid">
+          <!-- Web Research -->
+          <article class="card pack-card" data-pack-card="web">
+            <div class="pack-top">
+              <div class="pack-id">
+                <div class="pack-glyph" aria-hidden="true">
+                  <!-- Exact 7×7 DotPackGlyph: web -->
+                  <svg width="24" height="24" viewBox="0 0 7 7">
+                    <circle cx="2.5" cy="0.5" r="0.34" fill="currentColor"/><circle cx="3.5" cy="0.5" r="0.34" fill="currentColor"/><circle cx="4.5" cy="0.5" r="0.34" fill="currentColor"/>
+                    <circle cx="1.5" cy="1.5" r="0.34" fill="currentColor"/><circle cx="3.5" cy="1.5" r="0.34" fill="currentColor"/><circle cx="5.5" cy="1.5" r="0.34" fill="currentColor"/>
+                    <circle cx="0.5" cy="2.5" r="0.34" fill="currentColor"/><circle cx="1.5" cy="2.5" r="0.34" fill="currentColor"/><circle cx="3.5" cy="2.5" r="0.34" fill="currentColor"/><circle cx="5.5" cy="2.5" r="0.34" fill="currentColor"/><circle cx="6.5" cy="2.5" r="0.34" fill="currentColor"/>
+                    <circle cx="0.5" cy="3.5" r="0.34" fill="currentColor"/><circle cx="1.5" cy="3.5" r="0.34" fill="currentColor"/><circle cx="2.5" cy="3.5" r="0.34" fill="currentColor"/><circle cx="3.5" cy="3.5" r="0.41" fill="var(--beacon)"/><circle cx="4.5" cy="3.5" r="0.34" fill="currentColor"/><circle cx="5.5" cy="3.5" r="0.34" fill="currentColor"/><circle cx="6.5" cy="3.5" r="0.34" fill="currentColor"/>
+                    <circle cx="0.5" cy="4.5" r="0.34" fill="currentColor"/><circle cx="1.5" cy="4.5" r="0.34" fill="currentColor"/><circle cx="3.5" cy="4.5" r="0.34" fill="currentColor"/><circle cx="5.5" cy="4.5" r="0.34" fill="currentColor"/><circle cx="6.5" cy="4.5" r="0.34" fill="currentColor"/>
+                    <circle cx="1.5" cy="5.5" r="0.34" fill="currentColor"/><circle cx="3.5" cy="5.5" r="0.34" fill="currentColor"/><circle cx="5.5" cy="5.5" r="0.34" fill="currentColor"/>
+                    <circle cx="2.5" cy="6.5" r="0.34" fill="currentColor"/><circle cx="3.5" cy="6.5" r="0.34" fill="currentColor"/><circle cx="4.5" cy="6.5" r="0.34" fill="currentColor"/>
+                  </svg>
+                </div>
+                <div>
+                  <div class="pack-title-row">
+                    <h3>Web Research</h3>
+                    <span class="silkscreen">2 TOOLS · ~240 TOK</span>
+                  </div>
+                  <p class="pack-desc">Search the web and read clean Markdown pages with SSRF protection (public IPs only, DNS-pinned every hop).</p>
+                </div>
+              </div>
+              <label class="switch" aria-label="Toggle Web Research pack">
+                <input type="checkbox" checked data-pack-toggle="web" />
+                <span class="switch-slider"></span>
+              </label>
+            </div>
+            <div class="pack-tools-chips">
+              <code>web_search</code><code>web_fetch</code>
+            </div>
+          </article>
+
+          <!-- Mac Workspace -->
+          <article class="card pack-card" data-pack-card="mac_workspace">
+            <div class="pack-top">
+              <div class="pack-id">
+                <div class="pack-glyph" aria-hidden="true">
+                  <!-- Exact 7×7 DotPackGlyph: mac_workspace -->
+                  <svg width="24" height="24" viewBox="0 0 7 7">
+                    <circle cx="0.5" cy="0.5" r="0.34" fill="currentColor"/><circle cx="1.5" cy="0.5" r="0.34" fill="currentColor"/><circle cx="2.5" cy="0.5" r="0.34" fill="currentColor"/>
+                    <circle cx="0.5" cy="1.5" r="0.34" fill="currentColor"/><circle cx="1.5" cy="1.5" r="0.34" fill="currentColor"/><circle cx="2.5" cy="1.5" r="0.34" fill="currentColor"/><circle cx="3.5" cy="1.5" r="0.34" fill="currentColor"/><circle cx="4.5" cy="1.5" r="0.34" fill="currentColor"/><circle cx="5.5" cy="1.5" r="0.34" fill="currentColor"/><circle cx="6.5" cy="1.5" r="0.34" fill="currentColor"/>
+                    <circle cx="0.5" cy="2.5" r="0.34" fill="currentColor"/><circle cx="6.5" cy="2.5" r="0.34" fill="currentColor"/>
+                    <circle cx="0.5" cy="3.5" r="0.34" fill="currentColor"/><circle cx="3.5" cy="3.5" r="0.41" fill="var(--beacon)"/><circle cx="6.5" cy="3.5" r="0.34" fill="currentColor"/>
+                    <circle cx="0.5" cy="4.5" r="0.34" fill="currentColor"/><circle cx="6.5" cy="4.5" r="0.34" fill="currentColor"/>
+                    <circle cx="0.5" cy="5.5" r="0.34" fill="currentColor"/><circle cx="6.5" cy="5.5" r="0.34" fill="currentColor"/>
+                    <circle cx="0.5" cy="6.5" r="0.34" fill="currentColor"/><circle cx="1.5" cy="6.5" r="0.34" fill="currentColor"/><circle cx="2.5" cy="6.5" r="0.34" fill="currentColor"/><circle cx="3.5" cy="6.5" r="0.34" fill="currentColor"/><circle cx="4.5" cy="6.5" r="0.34" fill="currentColor"/><circle cx="5.5" cy="6.5" r="0.34" fill="currentColor"/><circle cx="6.5" cy="6.5" r="0.34" fill="currentColor"/>
+                  </svg>
+                </div>
+                <div>
+                  <div class="pack-title-row">
+                    <h3>Mac Workspace</h3>
+                    <span class="silkscreen">8 TOOLS · ~720 TOK</span>
+                  </div>
+                  <p class="pack-desc">Strictly confined to user-shared folders with symlink guard. File writes &amp; Apple Shortcuts pause for approval.</p>
+                </div>
+              </div>
+              <label class="switch" aria-label="Toggle Mac Workspace pack">
+                <input type="checkbox" checked data-pack-toggle="mac_workspace" />
+                <span class="switch-slider"></span>
+              </label>
+            </div>
+            <div class="pack-tools-chips">
+              <code>mac_list_files</code><code>mac_read_file</code><code>mac_search_files</code><code>mac_write_file</code><code>mac_clipboard_read</code><code>mac_clipboard_write</code><code>mac_run_shortcut</code><code>mac_notify</code>
+            </div>
+          </article>
+
+          <!-- Linux Sandbox & Browser -->
+          <article class="card pack-card" data-pack-card="linux_vm">
+            <div class="pack-top">
+              <div class="pack-id">
+                <div class="pack-glyph" aria-hidden="true">
+                  <!-- Exact 7×7 DotPackGlyph: linux_vm -->
+                  <svg width="24" height="24" viewBox="0 0 7 7">
+                    <circle cx="1.5" cy="0.5" r="0.34" fill="currentColor"/><circle cx="3.5" cy="0.5" r="0.34" fill="currentColor"/><circle cx="5.5" cy="0.5" r="0.34" fill="currentColor"/>
+                    <circle cx="0.5" cy="1.5" r="0.34" fill="currentColor"/><circle cx="1.5" cy="1.5" r="0.34" fill="currentColor"/><circle cx="2.5" cy="1.5" r="0.34" fill="currentColor"/><circle cx="3.5" cy="1.5" r="0.34" fill="currentColor"/><circle cx="4.5" cy="1.5" r="0.34" fill="currentColor"/><circle cx="5.5" cy="1.5" r="0.34" fill="currentColor"/><circle cx="6.5" cy="1.5" r="0.34" fill="currentColor"/>
+                    <circle cx="1.5" cy="2.5" r="0.34" fill="currentColor"/><circle cx="5.5" cy="2.5" r="0.34" fill="currentColor"/>
+                    <circle cx="0.5" cy="3.5" r="0.34" fill="currentColor"/><circle cx="1.5" cy="3.5" r="0.34" fill="currentColor"/><circle cx="3.5" cy="3.5" r="0.41" fill="var(--beacon)"/><circle cx="5.5" cy="3.5" r="0.34" fill="currentColor"/><circle cx="6.5" cy="3.5" r="0.34" fill="currentColor"/>
+                    <circle cx="1.5" cy="4.5" r="0.34" fill="currentColor"/><circle cx="5.5" cy="4.5" r="0.34" fill="currentColor"/>
+                    <circle cx="0.5" cy="5.5" r="0.34" fill="currentColor"/><circle cx="1.5" cy="5.5" r="0.34" fill="currentColor"/><circle cx="2.5" cy="5.5" r="0.34" fill="currentColor"/><circle cx="3.5" cy="5.5" r="0.34" fill="currentColor"/><circle cx="4.5" cy="5.5" r="0.34" fill="currentColor"/><circle cx="5.5" cy="5.5" r="0.34" fill="currentColor"/><circle cx="6.5" cy="5.5" r="0.34" fill="currentColor"/>
+                    <circle cx="1.5" cy="6.5" r="0.34" fill="currentColor"/><circle cx="3.5" cy="6.5" r="0.34" fill="currentColor"/><circle cx="5.5" cy="6.5" r="0.34" fill="currentColor"/>
+                  </svg>
+                </div>
+                <div>
+                  <div class="pack-title-row">
+                    <h3>Linux Sandbox &amp; Browser</h3>
+                    <span class="silkscreen">14 TOOLS · ~1,550 TOK</span>
+                  </div>
+                  <p class="pack-desc">Apple <code>container</code> arm64 Debian micro-VM with Python 3.12, shared <code>/workspace</code>, and headless Chromium.</p>
+                </div>
+              </div>
+              <label class="switch" aria-label="Toggle Linux Sandbox and Browser pack">
+                <input type="checkbox" checked data-pack-toggle="linux_vm" />
+                <span class="switch-slider"></span>
+              </label>
+            </div>
+            <div class="pack-tools-chips">
+              <code>vm_status</code><code>vm_start</code><code>vm_stop</code><code>vm_exec</code><code>vm_read_file</code><code>vm_write_file</code><code>vm_list_files</code><code>browser_open</code><code>browser_read</code><code>browser_click</code><code>browser_type</code><code>browser_scroll</code><code>browser_eval</code><code>vm_task</code>
+            </div>
+          </article>
+
+          <!-- Phone Control -->
+          <article class="card pack-card" data-pack-card="phone">
+            <div class="pack-top">
+              <div class="pack-id">
+                <div class="pack-glyph" aria-hidden="true">
+                  <!-- Exact 7×7 DotPackGlyph: phone -->
+                  <svg width="24" height="24" viewBox="0 0 7 7">
+                    <circle cx="1.5" cy="0.5" r="0.34" fill="currentColor"/><circle cx="2.5" cy="0.5" r="0.34" fill="currentColor"/><circle cx="3.5" cy="0.5" r="0.34" fill="currentColor"/><circle cx="4.5" cy="0.5" r="0.34" fill="currentColor"/><circle cx="5.5" cy="0.5" r="0.34" fill="currentColor"/>
+                    <circle cx="1.5" cy="1.5" r="0.34" fill="currentColor"/><circle cx="5.5" cy="1.5" r="0.34" fill="currentColor"/>
+                    <circle cx="1.5" cy="2.5" r="0.34" fill="currentColor"/><circle cx="3.5" cy="2.5" r="0.34" fill="currentColor"/><circle cx="5.5" cy="2.5" r="0.34" fill="currentColor"/>
+                    <circle cx="1.5" cy="3.5" r="0.34" fill="currentColor"/><circle cx="5.5" cy="3.5" r="0.34" fill="currentColor"/>
+                    <circle cx="1.5" cy="4.5" r="0.34" fill="currentColor"/><circle cx="5.5" cy="4.5" r="0.34" fill="currentColor"/>
+                    <circle cx="1.5" cy="5.5" r="0.34" fill="currentColor"/><circle cx="3.5" cy="5.5" r="0.41" fill="var(--beacon)"/><circle cx="5.5" cy="5.5" r="0.34" fill="currentColor"/>
+                    <circle cx="1.5" cy="6.5" r="0.34" fill="currentColor"/><circle cx="2.5" cy="6.5" r="0.34" fill="currentColor"/><circle cx="3.5" cy="6.5" r="0.34" fill="currentColor"/><circle cx="4.5" cy="6.5" r="0.34" fill="currentColor"/><circle cx="5.5" cy="6.5" r="0.34" fill="currentColor"/>
+                  </svg>
+                </div>
+                <div>
+                  <div class="pack-title-row">
+                    <h3>Phone Control</h3>
+                    <span class="silkscreen">10 TOOLS · ~1,650 TOK</span>
+                  </div>
+                  <p class="pack-desc">Observe, automate, and replay deterministic recipes across CoreDevice iPhones, Mirroring, and Simulators.</p>
+                </div>
+              </div>
+              <label class="switch" aria-label="Toggle Phone Control pack">
+                <input type="checkbox" checked data-pack-toggle="phone" />
+                <span class="switch-slider"></span>
+              </label>
+            </div>
+            <div class="pack-tools-chips">
+              <code>phone_list_devices</code><code>phone_select_transport</code><code>phone_observe</code><code>phone_act</code><code>phone_task</code><code>phone_recipe_list</code><code>phone_recipe_save</code><code>phone_recipe_run</code><code>phone_recipe_delete</code><code>phone_policy_status</code>
+            </div>
+          </article>
+        </div>
+
+        <!-- Complete Searchable 34-Tool Reference Table -->
+        <div class="table-controls">
+          <div class="filter-pills" role="group" aria-label="Filter MCP tools by pack">
+            <button class="filter-btn active" type="button" data-tool-filter="all">All (34)</button>
+            <button class="filter-btn" type="button" data-tool-filter="web">Web (2)</button>
+            <button class="filter-btn" type="button" data-tool-filter="mac_workspace">Mac (8)</button>
+            <button class="filter-btn" type="button" data-tool-filter="linux_vm">Linux VM (14)</button>
+            <button class="filter-btn" type="button" data-tool-filter="phone">Phone (10)</button>
+          </div>
+          <div style="display:flex;align-items:center;gap:12px;">
+            <span id="toolCountLabel" class="silkscreen">Showing 34 of 34 tools</span>
+            <input id="toolSearch" class="search-input" type="search" placeholder="Filter tools (e.g. browser, recipe)…" aria-label="Filter MCP tools" />
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Tool Name</th>
+                <th>Pack</th>
+                <th>Mode</th>
+                <th>Safety / Guardrail</th>
+                <th>What It Does</th>
+              </tr>
+            </thead>
+            <tbody id="toolTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <div class="container"><div class="dot-rule"></div></div>
+
+    <!-- ===================================================================
+         SAFETY, PRIVACY & COMPARISON TABLE
+         =================================================================== -->
+    <section id="safety" class="section">
+      <div class="container">
+        <div class="section-header">
+          <span class="silkscreen"><span class="led crimson"></span>DETERMINISTIC SECURITY OUTSIDE THE MODEL</span>
+          <h2>Safety that never relies on prompt text</h2>
+          <p>
+            Prompt instructions like <em>“please don’t buy anything”</em> are not a security boundary.
+            Every action passes through <code>phonecore::PolicyFirewall</code> and local PII redaction before touching any device or file.
+          </p>
+        </div>
+
+        <!-- Visual 4-Tier Risk Ladder -->
+        <div class="tiers-grid">
+          <article class="card tier-card tier-safe">
+            <div style="display:flex;align-items:center;justify-content:space-between;">
+              <span class="pill green">SAFE_READ</span>
+              <span class="led green"></span>
+            </div>
+            <h3>Look, don’t touch</h3>
+            <p><code>observe</code>, <code>wait</code>, <code>phone_list_devices</code>, <code>phone_policy_status</code>, <code>vm_status</code></p>
+            <div class="tier-footer">AUTO-ALLOW · NO TICKET</div>
+          </article>
+
+          <article class="card tier-card tier-low">
+            <div style="display:flex;align-items:center;justify-content:space-between;">
+              <span class="pill blue">LOW_RISK</span>
+              <span class="led blue"></span>
+            </div>
+            <h3>Navigation &amp; drafts</h3>
+            <p>Standard taps, scrolls, swipes, Home/Volume buttons, and non-submitting text drafts.</p>
+            <div class="tier-footer">AUTO-ALLOW · FRAME CHECKED</div>
+          </article>
+
+          <article class="card tier-card tier-medium">
+            <div style="display:flex;align-items:center;justify-content:space-between;">
+              <span class="pill amber">MEDIUM_RISK</span>
+              <span class="led amber"></span>
+            </div>
+            <h3>External side effects</h3>
+            <p><code>send</code>, <code>post</code>, <code>share</code>, <code>submit</code>, <code>call</code>, <code>install</code>, Mac file writes &amp; Shortcuts.</p>
+            <div class="tier-footer">PAUSE → REQUIRE APPROVAL · ANTI-TOCTOU</div>
+          </article>
+
+          <article class="card tier-card tier-high">
+            <div style="display:flex;align-items:center;justify-content:space-between;">
+              <span class="pill crimson">HIGH_RISK</span>
+              <span class="led crimson"></span>
+            </div>
+            <h3>Money &amp; secrets</h3>
+            <p><code>pay</code>, <code>buy</code>, <code>transfer</code>, <code>delete</code>, Passwords/Wallet/Settings, prompt-injection patterns.</p>
+            <div class="tier-footer">FAIL-CLOSED · EXPLICIT TICKET · ANTI-TOCTOU</div>
+          </article>
+        </div>
+
+        <!-- Interactive PII Redactor + Security Invariants -->
+        <div class="safety-split">
+          <div class="lcd-panel redactor-demo">
+            <div class="redactor-toggle-row">
+              <div>
+                <span class="silkscreen on-dark">LIVE LOCAL PII REDACTOR DEMO</span>
+                <div style="font-size:13px;color:var(--lcd-dim);margin-top:3px;">Scrubbed in Rust before any snapshot or clipboard leaves your Mac.</div>
+              </div>
+              <div style="display:flex;align-items:center;gap:10px;">
+                <span id="redactorStateBadge" class="pill green">REDACTOR ON · SAFE FOR AI</span>
+                <label class="switch" aria-label="Toggle PII redaction preview">
+                  <input id="redactorToggle" type="checkbox" checked />
+                  <span class="switch-slider"></span>
+                </label>
+              </div>
+            </div>
+
+            <div class="redactor-list">
+              <div class="redactor-row">
+                <span class="redactor-label">2FA / SMS Code</span>
+                <span class="redactor-val" data-raw-val="Your login code is 482910" data-masked-val="Your login code is [REDACTED:OTP]"></span>
+              </div>
+              <div class="redactor-row">
+                <span class="redactor-label">Luhn Payment Card</span>
+                <span class="redactor-val" data-raw-val="4532 8910 2234 0366" data-masked-val="[REDACTED:CARD]"></span>
+              </div>
+              <div class="redactor-row">
+                <span class="redactor-label">API Token / Key</span>
+                <span class="redactor-val" data-raw-val="sk-proj-9kL2xP7mQ4vR8wN1zB" data-masked-val="[REDACTED:API_SECRET]"></span>
+              </div>
+              <div class="redactor-row">
+                <span class="redactor-label">Email Address</span>
+                <span class="redactor-val" data-raw-val="alex.rivera@example.com" data-masked-val="[REDACTED:EMAIL]"></span>
+              </div>
+              <div class="redactor-row">
+                <span class="redactor-label">Password Field</span>
+                <span class="redactor-val" data-raw-val="•••••••••••• (CVV 842)" data-masked-val="[REDACTED:SECRET]"></span>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <span class="silkscreen">HARDENED IN v1.0.0</span>
+            <h3 style="margin:6px 0 14px;font-size:1.15rem;">Built-in defenses against bait-and-switch &amp; token leaks</h3>
+            <div class="invariants-list">
+              <div class="invariant-item">
+                <strong><span class="led crimson"></span>Anti-TOCTOU Frame Locking</strong>
+                <p>Every approval ticket binds to <code>expected_frame_seq</code>. If a popup jumps onto the screen before your approved tap runs, vzrmcp cancels automatically.</p>
+              </div>
+              <div class="invariant-item">
+                <strong><span class="led amber"></span>Zero Agent Self-Approval</strong>
+                <p>Agents cannot approve their own tickets — host-admin routes require both loopback origin and the Mac’s 256-bit internal admin key.</p>
+              </div>
+              <div class="invariant-item">
+                <strong><span class="led green"></span>Ephemeral v2 QR Pairing (180s)</strong>
+                <p>QR codes hold a single-use <code>vzp_</code> secret + 6-digit verification code. Approved devices get unique SHA-256-hashed <code>vzc_</code> tokens that can be revoked individually.</p>
+              </div>
+              <div class="invariant-item">
+                <strong><span class="led blue"></span>Time-Boxed VM Browser Control</strong>
+                <p>Interactive full-screen VM browser remote tokens expire automatically (default 120s), accept only whitelisted gestures, and audit every action to JSONL.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Why vzrmcp Comparison Table -->
+        <h3 style="margin:0 0 14px;font-size:1.2rem;">Why vzrmcp vs. typical phone-use &amp; MCP wrappers</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Capability</th>
+                <th>Typical Phone-Use Wrapper</th>
+                <th>vzrmcp (v1.0.0)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Runtime Dependencies</strong></td>
+                <td>Python + Node + Appium + WDA + 100+ packages</td>
+                <td><strong>Zero-dependency pure Rust core</strong> (<code>phonecore</code> + <code>phoned</code>)</td>
+              </tr>
+              <tr>
+                <td><strong>Deployment Model</strong></td>
+                <td>Separate codebases for host vs. on-device</td>
+                <td><strong>One Rust core</strong> compiled as host daemon <em>and</em> C-ABI iOS staticlib</td>
+              </tr>
+              <tr>
+                <td><strong>Screen Change Detection</strong></td>
+                <td>Global hash or raw pixels every single step</td>
+                <td><strong>4×8 Regional Tile Hash</strong> (ignores clock/battery, localizes content diffs)</td>
+              </tr>
+              <tr>
+                <td><strong>Privacy &amp; Secret Hygiene</strong></td>
+                <td>Raw screenshots &amp; UI trees sent straight to cloud LLMs</td>
+                <td><strong>Local PII Redactor</strong> scrubs OTPs, Luhn cards, API keys, emails &amp; passwords first</td>
+              </tr>
+              <tr>
+                <td><strong>Action Safety</strong></td>
+                <td>Prompt text (<em>“please don’t buy anything”</em>)</td>
+                <td><strong>Out-of-Band 4-Tier Policy Firewall</strong> + <strong>Anti-TOCTOU</strong> frame verification</td>
+              </tr>
+              <tr>
+                <td><strong>Repeated Workflows</strong></td>
+                <td>Re-burns 10+ VLM calls on every run</td>
+                <td><strong>Compiled Playbook IR</strong> (0-token deterministic replay + drift recovery)</td>
+              </tr>
+              <tr>
+                <td><strong>App Store Hygiene</strong></td>
+                <td>Mixes private APIs into iOS app targets</td>
+                <td><strong>Compile-time SwiftPM target isolation</strong> (<code>LocalMCPKit</code> &amp; <code>PhoneUseCore</code> 100% safe)</td>
+              </tr>
+              <tr>
+                <td><strong>Model Sandbox</strong></td>
+                <td>Requires Docker Desktop or heavy VMs</td>
+                <td><strong>Apple native <code>container</code> Linux VM</strong> — Python 3.12 + Chromium, zero Docker</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <div class="container"><div class="dot-rule"></div></div>
+
+    <!-- ===================================================================
+         DOWNLOADS & QUICK START
+         =================================================================== -->
+    <section id="quickstart" class="section">
+      <div class="container">
+        <div class="section-header" id="downloads">
+          <span class="silkscreen"><span class="led green"></span>DOWNLOADS &amp; SETUP · 30 SECONDS</span>
+          <h2>Get running fast on macOS, iPhone, or Linux</h2>
+          <p>
+            Grab the Apple-notarized macOS installer (zero Gatekeeper warnings), connect Vezir on iPhone in four taps,
+            or wire up Claude Code, Codex, or Cursor over stdio MCP.
+          </p>
+        </div>
+
+        <!-- Downloads Table -->
+        <div class="table-wrap" style="margin-bottom:32px;">
+          <table>
+            <thead>
+              <tr>
+                <th>Release Asset (v1.0.0)</th>
+                <th>Platform</th>
+                <th>Verification</th>
+                <th>What’s Inside</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>
+                  <a class="btn btn-sm btn-beacon" href="https://github.com/Mesutcydev/vzrmcp/releases/download/v1.0.0/vzrmcp-v1.0.0-arm64.dmg">
+                    vzrmcp-v1.0.0-arm64.dmg
+                  </a>
+                </td>
+                <td><strong>macOS 15+ (Apple Silicon)</strong></td>
+                <td><span class="pill green">NOTARIZED &amp; STAPLED</span></td>
+                <td>Developer ID signed installer DMG with Hardened Runtime — drag <code>vzrmcp.app</code> to Applications.</td>
+              </tr>
+              <tr>
+                <td>
+                  <a class="btn btn-sm" href="https://github.com/Mesutcydev/vzrmcp/releases/download/v1.0.0/vzrmcp-v1.0.0-arm64.zip">
+                    vzrmcp-v1.0.0-arm64.zip
+                  </a>
+                </td>
+                <td>macOS 15+ (Apple Silicon)</td>
+                <td><span class="pill green">NOTARIZED &amp; STAPLED</span></td>
+                <td>Direct zipped <code>vzrmcp.app</code> bundle for scripted or portable installs.</td>
+              </tr>
+              <tr>
+                <td>
+                  <a class="btn btn-sm" href="https://github.com/Mesutcydev/vzrmcp/releases/download/v1.0.0/LocalMCPKit-v1.0.0-handoff.zip">
+                    LocalMCPKit-v1.0.0-handoff.zip
+                  </a>
+                </td>
+                <td><strong>iOS 18+ / macOS 15+ (Swift 6)</strong></td>
+                <td><span class="pill blue">APP STORE SAFE</span></td>
+                <td>Standalone zero-dependency SwiftPM package + <code>HANDOFF.md</code> (Bonjour, v2 QR, MCP client, SwiftUI picker).</td>
+              </tr>
+              <tr>
+                <td>
+                  <a class="btn btn-sm" href="https://github.com/Mesutcydev/vzrmcp/releases/download/v1.0.0/SHA256SUMS.txt">
+                    SHA256SUMS.txt
+                  </a>
+                </td>
+                <td>All Platforms</td>
+                <td><span class="pill">SHA-256</span></td>
+                <td>Cryptographic verification checksums for all v1.0.0 release archives.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <!-- Tabbed Quick Start Guides -->
+        <div class="gallery-tabs" role="tablist" aria-label="Quick start guides">
+          <button class="tab-btn active" type="button" role="tab" aria-selected="true" data-qs-tab="macos">macOS App</button>
+          <button class="tab-btn" type="button" role="tab" aria-selected="false" data-qs-tab="vezir">iPhone &amp; Vezir</button>
+          <button class="tab-btn" type="button" role="tab" aria-selected="false" data-qs-tab="agents">Claude / Codex / Cursor</button>
+          <button class="tab-btn" type="button" role="tab" aria-selected="false" data-qs-tab="linux">Linux Desktop</button>
+          <button class="tab-btn" type="button" role="tab" aria-selected="false" data-qs-tab="ioskit">iOS LocalMCPKit</button>
+        </div>
+
+        <!-- Panel: macOS -->
+        <div class="quickstart-grid" data-qs-panel="macos">
+          <div class="card">
+            <span class="silkscreen">MACOS 15+ · APPLE SILICON</span>
+            <h3 style="margin:6px 0 8px;">Run the native app or build from source</h3>
+            <ol class="step-ol">
+              <li>Open <strong><code>vzrmcp-v1.0.0-arm64.dmg</code></strong> and drag <strong>vzrmcp.app</strong> into Applications (or build from source with the command on the right).</li>
+              <li>Click <strong>Start Bridge</strong> — closing the window keeps <code>phoned</code> quietly running in the Menu Bar at <strong>0.0% idle CPU</strong>.</li>
+              <li><em>Optional (Linux VM):</em> Run <code>brew install container &amp;&amp; container system kernel set --recommended</code> once.</li>
+              <li><em>Optional (Physical iPhone touch/typing):</em> Install <code>pipx install pymobiledevice3</code> for headless CoreDevice HID.</li>
+            </ol>
+          </div>
+          <div class="code-panel">
+            <div class="code-bar">
+              <span class="silkscreen on-dark">TERMINAL · BUILD FROM SOURCE</span>
+              <button class="copy-btn" type="button" data-copy-target="code-macos">COPY</button>
+            </div>
+            <pre><code id="code-macos">git clone https://github.com/Mesutcydev/vzrmcp.git
+cd vzrmcp
+cargo test --workspace
+
+# Build native macOS app bundle
+./scripts/build-macos-bridge.sh "$HOME/Desktop/vzrmcp.app"
+open "$HOME/Desktop/vzrmcp.app"</code></pre>
+          </div>
+        </div>
+
+        <!-- Panel: iPhone & Vezir -->
+        <div class="quickstart-grid" data-qs-panel="vezir" hidden>
+          <div class="card">
+            <span class="silkscreen">SAME WI-FI · ZERO CABLES</span>
+            <h3 style="margin:6px 0 8px;">Pair your iPhone in 4 steps</h3>
+            <ol class="step-ol">
+              <li>Open <strong>vzrmcp</strong> on your Mac, turn the bridge <strong>ON</strong>, and enable <strong>Allow Wi-Fi LAN access</strong> in Settings (<code>⌘,</code>).</li>
+              <li>Open the <strong>Connect</strong> tab to generate a single-use 180-second QR code (or discover automatically via Bonjour <code>_mcp._tcp</code>).</li>
+              <li>On iPhone, open <strong>Vezir → Settings → Connections → Add → vzrmcp</strong> and scan the QR code.</li>
+              <li>Confirm the matching <strong>6-digit code</strong> on your Mac, choose which Tool Packs this phone can use, and tap <strong>Approve</strong>.</li>
+            </ol>
+          </div>
+          <div class="code-panel">
+            <div class="code-bar">
+              <span class="silkscreen on-dark">TRY ASKING VEZIR</span>
+              <button class="copy-btn" type="button" data-copy-target="code-vezir">COPY</button>
+            </div>
+            <pre><code id="code-vezir">"Open example.com in the Linux VM and summarize it."
+
+"Run uname -a and python3 --version in the Linux VM."
+
+"Search my shared Mac folder for quarterly notes."
+
+"Use vzrmcp to check what's on the connected iPhone screen."</code></pre>
+          </div>
+        </div>
+
+        <!-- Panel: Claude / Codex / Cursor -->
+        <div class="quickstart-grid" data-qs-panel="agents" hidden>
+          <div class="card">
+            <span class="silkscreen">STDIO &amp; STREAMABLE HTTP MCP</span>
+            <h3 style="margin:6px 0 8px;">Connect desktop coding agents</h3>
+            <ol class="step-ol">
+              <li>Add the <code>mcpServers</code> block on the right to Claude Code, Cursor, or Codex MCP settings.</li>
+              <li>Point <code>command</code> to your built <code>phoned</code> binary (inside <code>vzrmcp.app/Contents/MacOS/phoned</code> or <code>target/release/phoned</code>).</li>
+              <li>All 34 enabled MCP tools, prompts (<code>linux_vm_guide</code> + recipes), and resources appear automatically.</li>
+            </ol>
+          </div>
+          <div class="code-panel">
+            <div class="code-bar">
+              <span class="silkscreen on-dark">MCP CONFIG · JSON</span>
+              <button class="copy-btn" type="button" data-copy-target="code-agents">COPY</button>
+            </div>
+            <pre><code id="code-agents">{
+  "mcpServers": {
+    "vzrmcp": {
+      "command": "/Applications/vzrmcp.app/Contents/MacOS/phoned",
+      "args": ["mcp"]
+    }
+  }
+}</code></pre>
+          </div>
+        </div>
+
+        <!-- Panel: Linux -->
+        <div class="quickstart-grid" data-qs-panel="linux" hidden>
+          <div class="card">
+            <span class="silkscreen">LINUX X86_64 / ARM64</span>
+            <h3 style="margin:6px 0 8px;">Native GTK app &amp; headless systemd service</h3>
+            <ol class="step-ol">
+              <li>Optionally install GTK3 + WebKit2GTK packages on Debian/Ubuntu for the embedded Live Console.</li>
+              <li>Run <code>./apps/linux-bridge/install-linux.sh</code> to install the desktop launcher, SVG icon, and <code>systemd</code> user unit.</li>
+              <li>Launch <strong>vzrmcp</strong> from Applications, or run headless with <code>systemctl --user enable --now</code>.</li>
+            </ol>
+          </div>
+          <div class="code-panel">
+            <div class="code-bar">
+              <span class="silkscreen on-dark">BASH · LINUX INSTALL</span>
+              <button class="copy-btn" type="button" data-copy-target="code-linux">COPY</button>
+            </div>
+            <pre><code id="code-linux"># Optional embedded visual console (Debian / Ubuntu)
+sudo apt install python3-gi gir1.2-gtk-3.0 gir1.2-webkit2-4.1
+
+# Install vzrmcp-bridge &amp; desktop entry
+./apps/linux-bridge/install-linux.sh
+
+# Or run headless in the background
+systemctl --user enable --now vzrmcp-bridge.service</code></pre>
+          </div>
+        </div>
+
+        <!-- Panel: LocalMCPKit -->
+        <div class="quickstart-grid" data-qs-panel="ioskit" hidden>
+          <div class="card">
+            <span class="silkscreen">SWIFT 6 · 100% APP-STORE-SAFE</span>
+            <h3 style="margin:6px 0 8px;">Embed LocalMCPKit in any iOS AI app</h3>
+            <ol class="step-ol">
+              <li>Add <code>apple/LocalMCPKit</code> via SwiftPM — zero private APIs, zero third-party packages.</li>
+              <li>Declare <code>NSLocalNetworkUsageDescription</code> and <code>_mcp._tcp</code> in <code>Info.plist</code>.</li>
+              <li>Discover hubs with <code>MCPBonjourDiscovery</code>, complete v2 QR pairing, and export tool schemas straight to MLX, llama.cpp, OpenAI, or Anthropic loops.</li>
+            </ol>
+          </div>
+          <div class="code-panel">
+            <div class="code-bar">
+              <span class="silkscreen on-dark">SWIFT 6 · 10-LINE QUICKSTART</span>
+              <button class="copy-btn" type="button" data-copy-target="code-ioskit">COPY</button>
+            </div>
+            <pre><code id="code-ioskit">import LocalMCPKit
+
+let payload = MCPPairingPayload.parse(scannedQRString)!
+let (_, client) = try await LocalMCPClient.completePairing(
+    from: payload,
+    clientName: "My iOS Agent",
+    onAwaitingApproval: { code in print("Confirm \(code) on Mac") }
+)
+let tools = try await client.listTools()
+let schemas = tools.map { $0.openAIFunctionDefinition() }
+let result = try await client.callTool(name: "web_search", arguments: ["query": "Swift 6"])</code></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <div class="container"><div class="dot-rule"></div></div>
+
+    <!-- ===================================================================
+         PLATFORM, REPO & PROTOCOL REFERENCE TABLES
+         =================================================================== -->
+    <section id="reference" class="section">
+      <div class="container">
+        <div class="section-header">
+          <span class="silkscreen"><span class="led amber"></span>TECHNICAL REFERENCE</span>
+          <h2>Platforms, App Store isolation &amp; protocol overview</h2>
+          <p>
+            Clean boundaries between host daemons, App-Store-safe Swift packages, and developer-only transports.
+          </p>
+        </div>
+
+        <!-- Platform Support Matrix -->
+        <h3 style="margin:0 0 12px;font-size:1.12rem;">Platform Support Matrix</h3>
+        <div class="table-wrap" style="margin-bottom:28px;">
+          <table>
+            <thead>
+              <tr>
+                <th>Platform</th>
+                <th>App / Library</th>
+                <th>Live Console</th>
+                <th>HTTP MCP</th>
+                <th>stdio MCP</th>
+                <th>Install Path</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>macOS 15–27</strong></td>
+                <td><code>vzrmcp.app</code> (Native SwiftUI + MenuBarExtra)</td>
+                <td><span class="check-yes">YES</span></td>
+                <td><span class="check-yes">YES</span></td>
+                <td><span class="check-yes">YES</span></td>
+                <td>Notarized DMG or <code>./scripts/build-macos-bridge.sh</code></td>
+              </tr>
+              <tr>
+                <td><strong>Linux (x86_64 / arm64)</strong></td>
+                <td><code>vzrmcp-bridge</code> (GTK3 + WebKit2GTK + systemd)</td>
+                <td><span class="check-yes">YES</span></td>
+                <td><span class="check-yes">YES</span></td>
+                <td><span class="check-yes">YES</span></td>
+                <td><code>./apps/linux-bridge/install-linux.sh</code></td>
+              </tr>
+              <tr>
+                <td><strong>iOS 18+ (App Store Safe)</strong></td>
+                <td><code>LocalMCPKit</code>, <code>PhoneUseCore</code>, <code>PhoneUseReplayKit</code></td>
+                <td>Via paired bridge</td>
+                <td>Client</td>
+                <td><span class="check-no">N/A</span></td>
+                <td>SwiftPM <code>apple/LocalMCPKit</code> &amp; <code>apple/PhoneUseKit</code></td>
+              </tr>
+              <tr>
+                <td><strong>iOS (Sideload / Dev Mode)</strong></td>
+                <td><code>PhoneUseLoopback</code> + <code>libphonecore_ffi.a</code></td>
+                <td>On-device</td>
+                <td>Loopback</td>
+                <td><span class="check-no">N/A</span></td>
+                <td>SwiftPM + <code>crates/phonecore-ffi</code></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <!-- Two Side-by-Side Reference Tables -->
+        <div class="ref-grid">
+          <div>
+            <h3 style="margin:0 0 12px;font-size:1.12rem;">Repository &amp; Binary Isolation</h3>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Path</th>
+                    <th>Stack</th>
+                    <th>App Store?</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td><code>crates/phonecore</code></td>
+                    <td>Rust (stdlib only)</td>
+                    <td><span class="pill green">YES</span></td>
+                  </tr>
+                  <tr>
+                    <td><code>crates/phoned</code></td>
+                    <td>Rust (stdlib only)</td>
+                    <td><span class="pill">HOST</span></td>
+                  </tr>
+                  <tr>
+                    <td><code>apple/LocalMCPKit</code></td>
+                    <td>Swift 6 (0 deps)</td>
+                    <td><span class="pill green">100% SAFE</span></td>
+                  </tr>
+                  <tr>
+                    <td><code>apple/PhoneUseKit</code></td>
+                    <td>Swift 6 (Split targets)</td>
+                    <td><span class="pill amber">STRICT SPLIT</span></td>
+                  </tr>
+                  <tr>
+                    <td><code>apps/desktop-bridge</code></td>
+                    <td>SwiftUI + AppKit</td>
+                    <td><span class="pill">MACOS APP</span></td>
+                  </tr>
+                  <tr>
+                    <td><code>apps/linux-bridge</code></td>
+                    <td>Python + GTK3</td>
+                    <td><span class="pill">LINUX APP</span></td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div>
+            <h3 style="margin:0 0 12px;font-size:1.12rem;">Key Wire Endpoints (<code>:7740</code>)</h3>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Endpoint</th>
+                    <th>Auth</th>
+                    <th>Purpose</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td><code>POST /mcp</code></td>
+                    <td><code>vzc_</code> / <code>vz_</code></td>
+                    <td>Streamable HTTP MCP JSON-RPC 2.0</td>
+                  </tr>
+                  <tr>
+                    <td><code>GET /api/v1/discovery</code></td>
+                    <td>Public metadata</td>
+                    <td>Version, enabled packs &amp; v2 pairing info</td>
+                  </tr>
+                  <tr>
+                    <td><code>POST /api/v1/pairing/*</code></td>
+                    <td>Ephemeral <code>vzp_</code></td>
+                    <td>180s QR request, 6-digit SAS, token mint</td>
+                  </tr>
+                  <tr>
+                    <td><code>GET /api/v1/events</code></td>
+                    <td>Loopback Admin</td>
+                    <td>SSE live event stream (0% idle CPU)</td>
+                  </tr>
+                  <tr>
+                    <td><code>GET /api/v1/frame.jpg</code></td>
+                    <td>Bearer · ETag</td>
+                    <td>Cached phone preview (423 if secret visible)</td>
+                  </tr>
+                  <tr>
+                    <td><code>GET /api/v1/vm/screen</code></td>
+                    <td>Bearer · ETag</td>
+                    <td>Live Chromium PNG/JPEG thumbnail</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- =====================================================================
+       FOOTER
+       ===================================================================== -->
+  <footer class="footer">
+    <div class="container">
+      <div class="footer-grid">
+        <div>
+          <div class="brand" style="margin-bottom:10px;">
+            <span class="brand-tile" aria-hidden="true">
+              <img src="assets/app-icon.png" alt="" width="32" height="32" style="border-radius:7px;" />
+            </span>
+            <span>vzrmcp</span>
+          </div>
+          <p style="margin:0;font-size:13.8px;color:var(--ink-secondary);max-width:340px;">
+            Universal local MCP tool hub for iOS AI agent apps &amp; clean-room phone-use engine.
+            Built in zero-dependency Rust and native Swift 6.
+          </p>
+        </div>
+
+        <div>
+          <h4>Guides</h4>
+          <ul>
+            <li><a href="https://github.com/Mesutcydev/vzrmcp/blob/main/docs/HOW_TO_USE.md" target="_blank" rel="noopener">How to Use (Plain English)</a></li>
+            <li><a href="https://github.com/Mesutcydev/vzrmcp/blob/main/apple/LocalMCPKit/README.md" target="_blank" rel="noopener">LocalMCPKit iOS Guide</a></li>
+            <li><a href="https://github.com/Mesutcydev/vzrmcp/blob/main/docs/VEZIR_INTEGRATION.md" target="_blank" rel="noopener">Vezir Integration</a></li>
+            <li><a href="https://github.com/Mesutcydev/vzrmcp/blob/main/docs/DISTRIBUTION.md" target="_blank" rel="noopener">Notarization &amp; Releases</a></li>
+          </ul>
+        </div>
+
+        <div>
+          <h4>Specifications</h4>
+          <ul>
+            <li><a href="https://github.com/Mesutcydev/vzrmcp/blob/main/docs/PROTOCOL.md" target="_blank" rel="noopener">Wire Protocol (v1.0)</a></li>
+            <li><a href="https://github.com/Mesutcydev/vzrmcp/blob/main/docs/SECURITY.md" target="_blank" rel="noopener">Security &amp; Threat Model</a></li>
+            <li><a href="https://github.com/Mesutcydev/vzrmcp/blob/main/docs/DESIGN_SYSTEM.md" target="_blank" rel="noopener">Field Unit Design System</a></li>
+          </ul>
+        </div>
+
+        <div>
+          <h4>Project</h4>
+          <ul>
+            <li><a href="https://github.com/Mesutcydev/vzrmcp" target="_blank" rel="noopener">GitHub Repository</a></li>
+            <li><a href="https://github.com/Mesutcydev/vzrmcp/releases" target="_blank" rel="noopener">Releases (v1.0.0)</a></li>
+            <li><a href="https://github.com/Mesutcydev/vzrmcp/issues" target="_blank" rel="noopener">Issues &amp; Feedback</a></li>
+            <li><a href="https://github.com/Mesutcydev/vzrmcp/blob/main/LICENSE" target="_blank" rel="noopener">MIT License</a></li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="dot-rule"></div>
+
+      <div class="footer-bottom">
+        <span>MIT License · © Mesutcydev / vzrmcp contributors</span>
+        <span>Independent open-source project; not affiliated with or endorsed by Apple Inc.</span>
+      </div>
+    </div>
+  </footer>
+
+  <!-- =====================================================================
+       SCREENSHOT LIGHTBOX MODAL
+       ===================================================================== -->
+  <div id="lightbox" class="lightbox" role="dialog" aria-modal="true" aria-label="Full-resolution screenshot viewer">
+    <div class="lightbox-inner">
+      <div class="lightbox-bar">
+        <span id="lbTitle" class="silkscreen on-dark">SCREENSHOT PREVIEW</span>
+        <div style="display:flex;gap:8px;">
+          <button id="lbPrev" class="copy-btn" type="button" aria-label="Previous screenshot">← PREV</button>
+          <button id="lbNext" class="copy-btn" type="button" aria-label="Next screenshot">NEXT →</button>
+          <button id="lbClose" class="copy-btn" type="button" aria-label="Close lightbox">ESC ✕</button>
+        </div>
+      </div>
+      <div class="lightbox-body">
+        <img id="lbImg" src="" alt="Full resolution screenshot" />
+      </div>
+      <div class="lightbox-caption">
+        <span id="lbCaption"></span>
+      </div>
+    </div>
+  </div>
+
+  <script src="app.js" defer></script>
+</body>
+</html>
