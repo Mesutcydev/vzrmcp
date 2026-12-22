@@ -111,49 +111,10 @@
       ]
     },
     {
-      id: "watchtower",
-      src: "screenshots/watchtower.jpg",
-      chrome: "vzrmcp · LIVE CONSOLE · :7740",
-      eyebrow: "05 · LIVE CONSOLE & POLICY GUARD",
-      title: "Watch every tap live — and freeze risky actions before they run",
-      desc: "The embedded live console pairs an interactive iPhone viewport with a chronological Event Feed and the out-of-band Guard Queue for inspecting screen elements and policy tickets.",
-      bullets: [
-        "Real-time Event Feed shows local PII scrubbing ('2 secrets kept off the wire') before pixels or text leave your Mac.",
-        "4-tier Guard Queue classifies every action into SAFE, LOW, MEDIUM, or HIGH risk outside the LLM.",
-        "Anti-TOCTOU frame check verifies Frame #1284 has not changed before a single-use approval ticket executes."
-      ]
-    },
-    {
-      id: "linuxvm",
-      src: "screenshots/linuxvm.jpg",
-      chrome: "vzrmcp · LINUX VM · APPLE CONTAINER (ARM64)",
-      eyebrow: "06 · LINUX SANDBOX & HEADLESS CHROMIUM",
-      title: "A real Linux VM & Chromium browser on your Mac — with zero Docker",
-      desc: "Powered by Apple's native container runtime, vzrmcp boots a persistent Debian arm64 micro-VM with Python 3.12, a shared /workspace folder, and Playwright-driven Chromium.",
-      bullets: [
-        "14 dedicated MCP tools (vm_exec, vm_read_file, browser_open, browser_click, browser_eval, vm_task).",
-        "Loopback-only browser bridge (127.0.0.1:9223) with time-boxed, user-confirmed remote control tokens.",
-        "Persistent /workspace shared folder + last 8 commands and full JSONL audit log."
-      ]
-    },
-    {
-      id: "models",
-      src: "screenshots/models.jpg",
-      chrome: "vzrmcp · LOCAL MODELS · OPENAI-COMPATIBLE (:7755)",
-      eyebrow: "07 · LOCAL GGUF MODELS OVER WI-FI",
-      title: "Run private GGUF models in isolated Apple containers for your iPhone",
-      desc: "Host local quantized models (Qwen2.5 1.5B, 3B, 7B) right on your Mac with an OpenAI-compatible Wi-Fi endpoint so Vezir and other local agents get fast, private inference.",
-      bullets: [
-        "One-click Download & Start for quantized Q4_K_M models with clear RAM and context readouts.",
-        "OpenAI-compatible /v1 endpoint authenticated with your bridge bearer token over local Wi-Fi.",
-        "Pairs cleanly with modular Tool Packs so smaller 1.5B–8B models never overflow their 8K context window."
-      ]
-    },
-    {
       id: "v1-menubar",
       src: "screenshots/v1-menubar.jpg",
       chrome: "vzrmcp v1.0.0 · NATIVE MACOS MENUBAREXTRA POPOVER",
-      eyebrow: "08 · NATIVE MENUBAREXTRA POPOVER",
+      eyebrow: "05 · NATIVE MENUBAREXTRA POPOVER",
       title: "Quietly runs in your menu bar at 0.0% idle CPU via SSE",
       desc: "Closing the main window keeps phoned running silently in the macOS menu bar with instant access to Bridge Server, Phone Mirroring, Apple container VMs, and pending pairing/approval alerts.",
       bullets: [

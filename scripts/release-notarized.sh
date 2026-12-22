@@ -80,7 +80,7 @@ if [[ "${#NOTARY_ARGS[@]}" -gt 0 ]]; then
 else
   echo "=== 3/4 Skipping notarization (no credentials provided or --skip-notarize set) ==="
   echo "To notarize with a keychain profile:"
-  echo "  xcrun notarytool store-credentials vzrmcp-notary --apple-id <EMAIL> --team-id PUH4GMFV56 --password <APP_PASSWORD>"
+  echo "  xcrun notarytool store-credentials vzrmcp-notary --apple-id <EMAIL> --team-id <TEAM_ID> --password <APP_PASSWORD>"
   echo "  NOTARY_KEYCHAIN_PROFILE=vzrmcp-notary $0"
   echo "Or with an App Store Connect API key:"
   echo "  NOTARY_KEY_PATH=/path/to/AuthKey_XXXX.p8 NOTARY_KEY_ID=XXXX NOTARY_ISSUER_ID=<UUID> $0"

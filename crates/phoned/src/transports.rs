@@ -1516,7 +1516,7 @@ pub fn discover_coredevice_phones() -> Vec<DeviceDescriptor> {
             },
         ));
     }
-    // Sort most-recently active connected physical iPhone first (e.g. xoxo7).
+    // Sort most-recently active connected physical iPhone first.
     found.sort_by(|a, b| b.1.connected.cmp(&a.1.connected).then_with(|| b.0.cmp(&a.0)));
     let result: Vec<DeviceDescriptor> = found.into_iter().map(|(_, d)| d).collect();
     if let Ok(mut guard) = coredevice_cache().lock() {

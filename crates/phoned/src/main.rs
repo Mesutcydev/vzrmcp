@@ -301,11 +301,11 @@ mod tests {
         // Direct open_url normalizes missing https://
         let r1 = ctrl.call_tool(
             "phone_act",
-            &json::parse(r#"{"action":"open_url","url":"mesut.uk"}"#).unwrap(),
+            &json::parse(r#"{"action":"open_url","url":"example.com"}"#).unwrap(),
         );
         assert_eq!(r1.get("executed").and_then(|v| v.as_bool()), Some(true));
         let msg1 = r1.get("outcome").and_then(|v| v.get("message")).and_then(|v| v.as_str()).unwrap_or("");
-        assert!(msg1.contains("https://mesut.uk"), "unexpected msg1: {msg1}");
+        assert!(msg1.contains("https://example.com"), "unexpected msg1: {msg1}");
 
         // Friendly app name resolves to com.apple.mobilesafari
         let r2 = ctrl.call_tool(
@@ -319,11 +319,11 @@ mod tests {
         // launch_app with url upgrades directly to OpenUrl
         let r3 = ctrl.call_tool(
             "phone_act",
-            &json::parse(r#"{"action":"launch_app","app":"safari","url":"mesut.uk"}"#).unwrap(),
+            &json::parse(r#"{"action":"launch_app","app":"safari","url":"example.com"}"#).unwrap(),
         );
         assert_eq!(r3.get("executed").and_then(|v| v.as_bool()), Some(true));
         let msg3 = r3.get("outcome").and_then(|v| v.get("message")).and_then(|v| v.as_str()).unwrap_or("");
-        assert!(msg3.contains("https://mesut.uk"), "unexpected msg3: {msg3}");
+        assert!(msg3.contains("https://example.com"), "unexpected msg3: {msg3}");
 
         // Turkish alias for Settings still hits Policy Firewall (com.apple.Preferences)
         let r4 = ctrl.call_tool(
@@ -335,7 +335,7 @@ mod tests {
         // Alias action "open" with url works too
         let r5 = ctrl.call_tool(
             "phone_act",
-            &json::parse(r#"{"action":"open","url":"mesut.uk"}"#).unwrap(),
+            &json::parse(r#"{"action":"open","url":"example.com"}"#).unwrap(),
         );
         assert_eq!(r5.get("executed").and_then(|v| v.as_bool()), Some(true));
 

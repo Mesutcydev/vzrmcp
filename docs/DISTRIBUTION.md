@@ -47,7 +47,7 @@ Option A — Keychain profile (recommended):
 ```bash
 xcrun notarytool store-credentials vzrmcp-notary \
   --apple-id <APPLE_ID_EMAIL> \
-  --team-id PUH4GMFV56 \
+  --team-id <TEAM_ID> \
   --password <APP_SPECIFIC_PASSWORD>
 
 NOTARY_KEYCHAIN_PROFILE=vzrmcp-notary bash scripts/release-notarized.sh

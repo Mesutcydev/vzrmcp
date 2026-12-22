@@ -1,6 +1,6 @@
 # Integrating vzrmcp With Vezir (App Store vs. Sideload)
 
-Vezir (`~/Desktop/vezir`) already maintains separate App Store and Sideload/AltStore entitlement profiles (`IOSLocalLLM-AppStore.entitlements` vs `IOSLocalLLM.entitlements`) and a 4-tier risk model (`SAFE_READ`, `LOW_RISK_ACTION`, `MEDIUM_RISK_ACTION`, `HIGH_RISK_ACTION`).
+Vezir maintains separate App Store and Sideload/AltStore entitlement profiles and a 4-tier risk model (`SAFE_READ`, `LOW_RISK_ACTION`, `MEDIUM_RISK_ACTION`, `HIGH_RISK_ACTION`).
 
 ## 1. Vezir App Store Build (100% Apple-Compliant)
 Link **ONLY** `PhoneUseCore` (and optionally `PhoneUseReplayKit`) from `apple/PhoneUseKit`:

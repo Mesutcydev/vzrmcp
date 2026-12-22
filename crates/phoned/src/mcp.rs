@@ -2503,7 +2503,7 @@ pub fn parse_action_command(args: &JsonValue) -> Result<ActionCommand, String> {
                     });
                 }
             }
-            Err("Missing 'url' (e.g. 'https://mesut.uk')".to_string())
+            Err("Missing 'url' (e.g. 'https://example.com')".to_string())
         }
         "wait" => Ok(ActionCommand::Wait {
             duration_ms: args.get("duration_ms").and_then(|v| v.as_u64()).unwrap_or(500) as u32,
@@ -2608,7 +2608,7 @@ pub fn mcp_tool_definitions() -> JsonValue {
                 false,
                 vec![
                     ("transport", prop("string", "Target driver: macos_continuity_mirror, simctl, coredevice, or virtual_demo")),
-                    ("device_id", prop("string", "UDID or name of a connected phone / booted simulator (e.g. xoxo7); overrides transport")),
+                    ("device_id", prop("string", "UDID or name of a connected phone / booted simulator (e.g. My iPhone); overrides transport")),
                 ],
                 vec![],
             ),
@@ -2627,7 +2627,7 @@ pub fn mcp_tool_definitions() -> JsonValue {
                 false,
                 vec![
                     ("action", prop("string", "Action kind: open_url, launch_app, tap, long_press, swipe, scroll, type_text, press_button, wait")),
-                    ("url", prop("string", "Web URL to open directly in Safari (for open_url, e.g. https://mesut.uk)")),
+                    ("url", prop("string", "Web URL to open directly in Safari (for open_url, e.g. https://example.com)")),
                     ("app", prop("string", "Friendly app name (for launch_app, e.g. safari, notes, maps, calculator, vezir)")),
                     ("bundle_id", prop("string", "Optional exact bundle ID (e.g. com.apple.mobilesafari)")),
                     ("ref", prop("string", "Element ref from phone_observe (e.g. e1)")),

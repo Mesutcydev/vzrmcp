@@ -32,11 +32,10 @@ On-device iOS models (3B–8B) have tight context windows. Toggle packs individu
 | **[`vzrmcp-v1.0.0-arm64.dmg`](https://github.com/Mesutcydev/vzrmcp/releases/download/v1.0.0/vzrmcp-v1.0.0-arm64.dmg)** | **macOS 15+ (Apple Silicon)** | **Apple Notarized & Stapled** installer DMG (Developer ID signed, Hardened Runtime, zero Gatekeeper warnings) — drag `vzrmcp.app` to Applications |
 | **[`vzrmcp-v1.0.0-arm64.zip`](https://github.com/Mesutcydev/vzrmcp/releases/download/v1.0.0/vzrmcp-v1.0.0-arm64.zip)** | macOS 15+ (Apple Silicon) | Notarized & stapled `vzrmcp.app` archive |
 | **[`LocalMCPKit-v1.0.0-handoff.zip`](https://github.com/Mesutcydev/vzrmcp/releases/download/v1.0.0/LocalMCPKit-v1.0.0-handoff.zip)** | **iOS 18+ / macOS 15+ (Swift 6)** | Standalone **App-Store-safe** `LocalMCPKit` SwiftPM package + `HANDOFF.md` developer integration guide (Bonjour `_mcp._tcp`, pairing parser, Streamable HTTP MCP client, SwiftUI picker) |
-| **[`Vezir-sideload-universal-1.0-81.ipa`](https://github.com/Mesutcydev/vzrmcp/releases/download/v0.2.0/Vezir-sideload-universal-1.0-81.ipa)** | iOS 27+ (Sideload) | Optional sideload IPA (AltStore, SideStore, Sideloadly, Feather & Free Apple IDs) |
 | **[`SHA256SUMS.txt`](https://github.com/Mesutcydev/vzrmcp/releases/download/v1.0.0/SHA256SUMS.txt)** | All | SHA-256 verification checksums |
 
 
-![vzrmcp macOS app](docs/screenshots/watchtower.jpg)
+![vzrmcp macOS app](docs/screenshots/v1-tools-dark.jpg)
 
 *The macOS app uses a single unified native macOS 15 interface (`NavigationSplitView` sidebar, unified toolbar with active device switcher, native `Settings` window `⌘,`, and vibrant translucent `MenuBarExtra` popover) that adapts automatically to Light, Dark, and High Contrast appearances. Closing the window keeps `phoned` running quietly in the menu bar at 0% idle CPU via Server-Sent Events (`/api/v1/events`) instead of polling.*
 ---
@@ -44,8 +43,6 @@ On-device iOS models (3B–8B) have tight context windows. Toggle packs individu
 ## Linux VM sandbox with a browser (Apple containers, no Docker)
 
 vzrmcp can run a **Linux VM machine on your Mac** with Apple's native `container` runtime — no Docker Desktop, no Python on the host — and let **Vezir's API models and on-device models use it**: run shell commands, read and write files, and drive a headless Chromium browser (open pages, click, type, scroll, read text) through MCP tools. The VM's browser screen appears live in Vezir's preview card and expands to full screen.
-
-![vzrmcp VM page — Linux VM with headless Chromium and its recent commands](docs/screenshots/linuxvm.jpg)
 
 - **The machine:** one persistent Linux VM (`vzrmcp-linux-vm`, Debian, `linux/arm64`) in an Apple container micro-VM — 2 CPUs, 2 GB RAM (default; pick 1–8 GB from the RAM menu in the app), a Python 3.12 shell and headless Chromium driven by Playwright. The first start builds its image (`vzrmcp-linux-vm:latest`, a few minutes); later starts take seconds. Requires `brew install container` and `container system kernel set --recommended` once.
 - **Workspace:** `/workspace` is shared with the Mac at `~/Library/Application Support/vzrmcp/VirtualMachine/workspace`; files and the last 8 commands persist across stops and bridge restarts.

@@ -19,7 +19,7 @@ vzrmcp exposes three consistent control interfaces backed by the exact same `pho
 | `POST` | `/mcp` | JSON-RPC 2.0 MCP endpoint (`initialize`, `notifications/initialized`, `tools/list`, `tools/call`, `prompts/list`, `prompts/get`, `resources/list`, `resources/read`) |
 | `GET` | `/api/v1/health` | Daemon liveness & active transport summary |
 | `GET` | `/api/v1/devices` | Lists all discovered CoreDevice iPhones, Simulators, iPhone Mirroring, and active transport |
-| `POST` | `/api/v1/transport/select` | Switches the active live transport (`macos_continuity_mirror`, `simctl`, `coredevice`, `virtual_demo`) or picks a device with `{"device_id":"xoxo7"}` |
+| `POST` | `/api/v1/transport/select` | Switches the active live transport (`macos_continuity_mirror`, `simctl`, `coredevice`, `virtual_demo`) or picks a device with `{"device_id":"My iPhone"}` |
 | `POST` | `/api/v1/observe` | Captures a PII-redacted `0..1000` normalized `ScreenSnapshot` (with live JPEG preview when available) |
 | `POST` | `/api/v1/act` | Submits an `ActionCommand` through the deterministic Policy Firewall |
 | `POST` | `/api/v1/task` | Runs an ordered `steps` plan in one call (same engine as the `phone_task` MCP tool) |
