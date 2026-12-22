@@ -10,7 +10,7 @@
   />
   <meta property="og:title" content="vzrmcp — Universal Local MCP Hub for AI Agents" />
   <meta property="og:description" content="Connect Vezir, Claude Code, Codex, and Cursor to 34 modular MCP tools over local Wi-Fi — with local PII redaction, Apple container Linux VM, and a human-in-the-loop Policy Firewall." />
-  <meta property="og:image" content="screenshots/watchtower.jpg" />
+  <meta property="og:image" content="screenshots/v1-tools-light.jpg" />
   <meta property="og:type" content="website" />
   <link rel="icon" type="image/png" href="assets/app-icon.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -181,33 +181,37 @@
           </div>
         </div>
 
-        <!-- Hero Annotated Live Screenshot -->
+        <!-- Hero Annotated Native macOS v1.0.0 Screenshot (Adapts to Light / Dark Theme) -->
         <div class="hero-stage">
           <div class="window-frame">
             <div class="window-chrome">
               <div class="traffic-lights" aria-hidden="true"><i></i><i></i><i></i></div>
-              <span>vzrmcp · LIVE CONSOLE + GUARD QUEUE · :7740</span>
+              <span id="heroShotChrome">vzrmcp v1.0.0 · NATIVE MACOS 15 SWIFTUI · TOOLS</span>
               <span>CLICK IMAGE TO ZOOM</span>
             </div>
-            <button class="shot-trigger" type="button" data-open-lightbox="0" aria-label="Zoom into Live Console screenshot">
-              <img src="screenshots/watchtower.jpg" alt="vzrmcp Live Console showing iPhone screen, event feed with local secret redaction, and Policy Firewall Guard Queue pausing a medium-risk tap on Send" />
+            <button class="shot-trigger" type="button" data-open-lightbox="hero" aria-label="Zoom into vzrmcp v1.0.0 macOS app screenshot">
+              <img
+                id="heroShotImg"
+                src="screenshots/v1-tools-light.jpg"
+                alt="vzrmcp v1.0.0 native macOS 15 SwiftUI app showing the Recessed Dark LCD MCP Toolbox readout, 16-dot 8K model budget meter, 4 dot-matrix Tool Packs, and shared Mac Workspace folders"
+              />
               <span class="shot-zoom-badge">⤢ Full resolution</span>
             </button>
             <div class="callout-strip">
               <div class="callout-item">
-                <span class="callout-num">01 · LEFT PANE · EVENT FEED</span>
-                <h3>Secrets scrubbed locally</h3>
-                <p>One-time codes, emails, payment cards, and API keys are masked before leaving your computer.</p>
+                <span class="callout-num">01 · RECESSED LCD TELEMETRY</span>
+                <h3>Live 8K context budget meter</h3>
+                <p>See exact exposed tool counts (34), active packs (4/4), and estimated schema tokens (~4.2K) on a 16-dot meter.</p>
               </div>
               <div class="callout-item">
-                <span class="callout-num">02 · CENTER · LIVE VIEWPORT</span>
-                <h3>0..1000 resolution-free grid</h3>
-                <p>Works across CoreDevice, Continuity Mirror, and Simulator with 4×8 regional tile change diffs.</p>
+                <span class="callout-num">02 · MODULAR TOOL PACKS</span>
+                <h3>Toggle capabilities per agent</h3>
+                <p>Enable Web Research, Mac Workspace, Linux VM, or Phone Control independently with static 0% idle-CPU dot-matrix glyphs.</p>
               </div>
               <div class="callout-item">
-                <span class="callout-num">03 · RIGHT PANE · GUARD QUEUE</span>
-                <h3>Human-in-the-loop Firewall</h3>
-                <p>Risky taps (Send, Pay, Delete, Passwords) freeze until you click Approve — verified against frame drift.</p>
+                <span class="callout-num">03 · ADAPTIVE FIELD UNIT UI</span>
+                <h3>Light Stone &amp; Black Edition</h3>
+                <p>Switch themes in the top bar — vzrmcp adapts automatically to macOS Light, Dark, and High Contrast appearances.</p>
               </div>
             </div>
           </div>
@@ -383,23 +387,35 @@
     <section id="screenshots" class="section">
       <div class="container">
         <div class="section-header">
-          <span class="silkscreen"><span class="led green"></span>PRODUCT TOUR · REAL SCREENSHOTS</span>
-          <h2>See vzrmcp in action</h2>
+          <span class="silkscreen"><span class="led green"></span>PRODUCT TOUR · 8 REAL SCREENSHOTS</span>
+          <h2>See every view of vzrmcp v1.0.0 in action</h2>
           <p>
-            Inspect the live console, the Docker-free Linux VM browser sandbox, and local GGUF model hosting.
-            Click any screenshot to inspect it full-screen.
+            Explore the native macOS 15 Field Unit SwiftUI app (Light &amp; Dark), Policy Approvals, ephemeral v2 QR pairing,
+            Menu Bar popover, Live Phone Console, Linux VM Chromium sandbox, and local GGUF models. Click any screenshot to zoom.
           </p>
         </div>
 
         <div class="gallery-tabs" role="tablist" aria-label="vzrmcp screenshots">
           <button class="tab-btn active" type="button" role="tab" aria-selected="true" data-shot-tab="0">
-            <span class="led green"></span>01 · Live Console &amp; Guard
+            <span class="led crimson"></span>01 · Tools (Light)
           </button>
           <button class="tab-btn" type="button" role="tab" aria-selected="false" data-shot-tab="1">
-            <span class="led blue"></span>02 · Linux VM &amp; Chromium
+            <span class="led crimson"></span>02 · Tools (Dark)
           </button>
           <button class="tab-btn" type="button" role="tab" aria-selected="false" data-shot-tab="2">
-            <span class="led amber"></span>03 · Local GGUF Models
+            <span class="led amber"></span>03 · Approvals
+          </button>
+          <button class="tab-btn" type="button" role="tab" aria-selected="false" data-shot-tab="3">
+            <span class="led green"></span>04 · QR Connect
+          </button>
+          <button class="tab-btn" type="button" role="tab" aria-selected="false" data-shot-tab="4">
+            <span class="led green"></span>05 · Live Console
+          </button>
+          <button class="tab-btn" type="button" role="tab" aria-selected="false" data-shot-tab="5">
+            <span class="led blue"></span>06 · Linux VM
+          </button>
+          <button class="tab-btn" type="button" role="tab" aria-selected="false" data-shot-tab="6">
+            <span class="led amber"></span>07 · Local Models
           </button>
         </div>
 
@@ -407,21 +423,21 @@
           <div class="window-frame">
             <div class="window-chrome">
               <div class="traffic-lights" aria-hidden="true"><i></i><i></i><i></i></div>
-              <span id="galleryChrome">vzrmcp · LIVE CONSOLE · :7740</span>
+              <span id="galleryChrome">vzrmcp v1.0.0 · MCP TOOLBOX · FIELD STONE</span>
               <span>CLICK TO ZOOM</span>
             </div>
             <button class="shot-trigger" type="button" data-open-lightbox="current" aria-label="Open full-screen screenshot preview">
-              <img id="galleryImg" src="screenshots/watchtower.jpg" alt="vzrmcp screenshot" />
+              <img id="galleryImg" src="screenshots/v1-tools-light.jpg" alt="vzrmcp screenshot" />
               <span class="shot-zoom-badge">⤢ Expand</span>
             </button>
           </div>
 
           <div class="card gallery-meta">
             <div>
-              <span id="galleryEyebrow" class="silkscreen">01 · LIVE CONSOLE &amp; POLICY GUARD</span>
-              <h3 id="galleryTitle">Watch every tap live — and freeze risky actions before they run</h3>
+              <span id="galleryEyebrow" class="silkscreen">01 · NATIVE MACOS 15 · MCP TOOLBOX (LIGHT)</span>
+              <h3 id="galleryTitle">Toggle 4 modular tool packs with live 8K context budgeting</h3>
               <p id="galleryDesc">
-                The live console pairs an interactive iPhone viewport with a chronological Event Feed and the out-of-band Guard Queue.
+                The native SwiftUI Tools view pairs an always-dark recessed LCD readout with toggleable Tool Packs and explicitly shared Mac Workspace folders.
               </p>
               <ul id="galleryBullets" class="check-list"></ul>
             </div>
@@ -433,31 +449,90 @@
           </div>
         </div>
 
-        <!-- All 3 Thumbnail Cards -->
-        <div class="gallery-thumbs">
+        <!-- Thumbnail Strip (All 7 Landscape Views) -->
+        <div class="gallery-thumbs gallery-thumbs-7">
           <button class="thumb-card active" type="button" data-shot-thumb="0">
             <div class="thumb-img-wrap">
-              <img src="screenshots/watchtower.jpg" alt="Live Console &amp; Guard Queue thumbnail" loading="lazy" />
+              <img src="screenshots/v1-tools-light.jpg" alt="MCP Toolbox in Field Stone Light mode" loading="lazy" />
             </div>
-            <strong>01 · Live Console &amp; Guard Queue</strong>
-            <span>iPhone viewport, Event Feed, Anti-TOCTOU approval</span>
+            <strong>01 · Tools (Light)</strong>
+            <span>Field Stone UI + 8K dot meter</span>
           </button>
 
           <button class="thumb-card" type="button" data-shot-thumb="1">
             <div class="thumb-img-wrap">
-              <img src="screenshots/linuxvm.jpg" alt="Linux VM and Chromium browser thumbnail" loading="lazy" />
+              <img src="screenshots/v1-tools-dark.jpg" alt="MCP Toolbox in Black Edition Dark mode" loading="lazy" />
             </div>
-            <strong>02 · Linux VM &amp; Headless Chromium</strong>
-            <span>Apple container arm64 Debian + Playwright browser</span>
+            <strong>02 · Tools (Dark)</strong>
+            <span>Black Edition hardware surfaces</span>
           </button>
 
           <button class="thumb-card" type="button" data-shot-thumb="2">
             <div class="thumb-img-wrap">
+              <img src="screenshots/v1-approvals.jpg" alt="Policy Firewall Approvals view" loading="lazy" />
+            </div>
+            <strong>03 · Approvals</strong>
+            <span>Pending tickets &amp; Risk Ladder</span>
+          </button>
+
+          <button class="thumb-card" type="button" data-shot-thumb="3">
+            <div class="thumb-img-wrap">
+              <img src="screenshots/v1-connect.jpg" alt="Connect and ephemeral v2 QR pairing view" loading="lazy" />
+            </div>
+            <strong>04 · QR Connect</strong>
+            <span>180s QR, 6-digit SAS, Bonjour</span>
+          </button>
+
+          <button class="thumb-card" type="button" data-shot-thumb="4">
+            <div class="thumb-img-wrap">
+              <img src="screenshots/watchtower.jpg" alt="Live Console and Guard Queue thumbnail" loading="lazy" />
+            </div>
+            <strong>05 · Live Console</strong>
+            <span>Phone viewport &amp; Guard Queue</span>
+          </button>
+
+          <button class="thumb-card" type="button" data-shot-thumb="5">
+            <div class="thumb-img-wrap">
+              <img src="screenshots/linuxvm.jpg" alt="Linux VM and Chromium browser thumbnail" loading="lazy" />
+            </div>
+            <strong>06 · Linux VM</strong>
+            <span>Apple container + Chromium</span>
+          </button>
+
+          <button class="thumb-card" type="button" data-shot-thumb="6">
+            <div class="thumb-img-wrap">
               <img src="screenshots/models.jpg" alt="Local GGUF Models view thumbnail" loading="lazy" />
             </div>
-            <strong>03 · Local GGUF Models over Wi-Fi</strong>
-            <span>Qwen2.5 models in isolated VMs on OpenAI /v1 API</span>
+            <strong>07 · Local Models</strong>
+            <span>Qwen2.5 on OpenAI /v1 API</span>
           </button>
+        </div>
+
+        <!-- MenuBarExtra Popover Spotlight (Portrait View) -->
+        <div class="card menubar-spotlight">
+          <div class="menubar-shot-col">
+            <button class="menubar-shot-btn" type="button" data-open-lightbox="7" aria-label="Zoom into native macOS Menu Bar popover screenshot">
+              <img src="screenshots/v1-menubar.jpg" alt="vzrmcp v1.0.0 native macOS MenuBarExtra popover showing Bridge Server status, pending pairing and approvals callouts, and Apple container VM toggles" loading="lazy" />
+              <span class="shot-zoom-badge">⤢ Zoom</span>
+            </button>
+          </div>
+          <div class="menubar-copy-col">
+            <span class="silkscreen"><span class="led green"></span>08 · NATIVE MENUBAREXTRA · 0.0% IDLE CPU</span>
+            <h3>Close the window — keep your MCP hub quietly in the menu bar</h3>
+            <p>
+              Closing the main window never drops your paired iOS devices. <code>phoned</code> stays alive in your macOS menu bar
+              at <strong>0.0% idle CPU</strong> using Server-Sent Events (<code>/api/v1/events</code>) instead of polling loops.
+            </p>
+            <ul class="check-list">
+              <li><span class="led amber"></span><span><strong>Never misses a confirmation:</strong> Pending QR pairing requests and Policy Firewall approvals surface immediately at the top of the popover.</span></li>
+              <li><span class="led crimson"></span><span><strong>One-click hardware switches:</strong> Toggle the Bridge Server, Phone Mirroring, or individual Apple container VMs without opening the full window.</span></li>
+              <li><span class="led green"></span><span><strong>Instant status badge:</strong> The menu bar icon reflects bridge state and pending approval count at a glance.</span></li>
+            </ul>
+            <div style="margin-top:18px;display:flex;gap:10px;flex-wrap:wrap;">
+              <button class="btn btn-sm btn-primary" type="button" data-open-lightbox="7">Inspect Popover Full-Size</button>
+              <a class="btn btn-sm" href="#downloads">Download macOS App</a>
+            </div>
+          </div>
         </div>
       </div>
     </section>

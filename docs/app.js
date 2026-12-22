@@ -19,6 +19,17 @@
     if (themeLed) {
       themeLed.className = "led " + (theme === "dark" ? "crimson" : "amber");
     }
+    const heroImg = document.getElementById("heroShotImg");
+    const heroChrome = document.getElementById("heroShotChrome");
+    if (heroImg) {
+      heroImg.src = theme === "dark" ? "screenshots/v1-tools-dark.jpg" : "screenshots/v1-tools-light.jpg";
+    }
+    if (heroChrome) {
+      heroChrome.textContent =
+        theme === "dark"
+          ? "vzrmcp v1.0.0 · NATIVE MACOS 15 SWIFTUI · BLACK EDITION"
+          : "vzrmcp v1.0.0 · NATIVE MACOS 15 SWIFTUI · FIELD STONE";
+    }
     try {
       localStorage.setItem("vzrmcp-theme", theme);
     } catch (_) {}
@@ -48,12 +59,64 @@
   // ------------------------------------------------------------------------
   const SHOTS = [
     {
+      id: "v1-tools-light",
+      src: "screenshots/v1-tools-light.jpg",
+      chrome: "vzrmcp v1.0.0 · MCP TOOLBOX · FIELD STONE (LIGHT)",
+      eyebrow: "01 · NATIVE MACOS 15 · MCP TOOLBOX (LIGHT)",
+      title: "Toggle 4 modular tool packs with live 8K context budgeting",
+      desc: "The v1.0.0 SwiftUI Tools view pairs an always-dark recessed LCD readout with toggleable Tool Packs and explicitly shared Mac Workspace folders — built on warm Field Stone hardware surfaces.",
+      bullets: [
+        "Recessed dark LCD panel displays exposed tools (34), active packs (4/4), context estimate (~4.2K), and a live 16-dot 8K model meter.",
+        "Each pack uses a static 7×7 dot-matrix glyph drawn via SwiftUI Canvas at 0.0% idle CPU.",
+        "Mac Workspace Folders enforces explicit user folder consent with canonical symlink guards."
+      ]
+    },
+    {
+      id: "v1-tools-dark",
+      src: "screenshots/v1-tools-dark.jpg",
+      chrome: "vzrmcp v1.0.0 · MCP TOOLBOX · BLACK EDITION (DARK)",
+      eyebrow: "02 · NATIVE MACOS 15 · BLACK EDITION (DARK)",
+      title: "Automatic Black Edition dark appearance with Vamp Crimson accents",
+      desc: "Matches macOS Dark Mode automatically with deep #111111 hardware grounds, #1B1B1D module cards, crisp hairlines, and 4 live pack LED indicators anchored in the sidebar footer.",
+      bullets: [
+        "Adapts automatically to macOS Light, Dark, and High Contrast system appearances.",
+        "Single signature Vamp Crimson accent reserved for active selection beacons, focal icon dots, and critical actions.",
+        "Full keyboard shortcuts (⌘1–⌘6) across Tools, Linux VM, Phone, Approvals, Connect, and Activity."
+      ]
+    },
+    {
+      id: "v1-approvals",
+      src: "screenshots/v1-approvals.jpg",
+      chrome: "vzrmcp v1.0.0 · POLICY FIREWALL APPROVALS",
+      eyebrow: "03 · NATIVE MACOS 15 · POLICY APPROVALS",
+      title: "Human-in-the-loop approvals with fail-closed risk tiers",
+      desc: "Every MEDIUM or HIGH risk action — sending messages, writing Mac workspace files, running Shortcuts, or touching Passwords/Payments — pauses here until you click Approve, Allow Once, or Reject.",
+      bullets: [
+        "Distinct visual hierarchy: green Approve for MEDIUM risk vs. crimson Allow Once for HIGH risk fail-closed tickets.",
+        "Every ticket is bound to an Anti-TOCTOU frame sequence so screen changes cancel stale taps automatically.",
+        "Chronological Recent Decisions log records every paused, approved, and rejected action."
+      ]
+    },
+    {
+      id: "v1-connect",
+      src: "screenshots/v1-connect.jpg",
+      chrome: "vzrmcp v1.0.0 · EPHEMERAL v2 QR & BONJOUR CONNECT",
+      eyebrow: "04 · NATIVE MACOS 15 · CONNECT & PAIRING",
+      title: "Zero-config Bonjour discovery & 180-second single-use QR pairing",
+      desc: "Pair Vezir or any LocalMCPKit iOS app over local Wi-Fi without ever exposing your Mac's internal admin key. Every QR scan generates a 6-digit verification code and mints a revocable per-device token.",
+      bullets: [
+        "Single-use 180s QR secret (vzp_) with 6-digit SAS verification code (e.g. 482 · 917).",
+        "Live Bonjour _mcp._tcp advertisement with TXT metadata for instant zero-config discovery.",
+        "Paired Devices table lists every connected iPhone or desktop client with allowed packs and 1-click Revoke."
+      ]
+    },
+    {
       id: "watchtower",
       src: "screenshots/watchtower.jpg",
       chrome: "vzrmcp · LIVE CONSOLE · :7740",
-      eyebrow: "01 · LIVE CONSOLE & POLICY GUARD",
+      eyebrow: "05 · LIVE CONSOLE & POLICY GUARD",
       title: "Watch every tap live — and freeze risky actions before they run",
-      desc: "The live console pairs an interactive iPhone viewport with a chronological Event Feed and the out-of-band Guard Queue. When an AI tries to tap 'Send' or open Passwords, vzrmcp pauses execution and binds your Approve click to the exact frame number.",
+      desc: "The embedded live console pairs an interactive iPhone viewport with a chronological Event Feed and the out-of-band Guard Queue for inspecting screen elements and policy tickets.",
       bullets: [
         "Real-time Event Feed shows local PII scrubbing ('2 secrets kept off the wire') before pixels or text leave your Mac.",
         "4-tier Guard Queue classifies every action into SAFE, LOW, MEDIUM, or HIGH risk outside the LLM.",
@@ -64,9 +127,9 @@
       id: "linuxvm",
       src: "screenshots/linuxvm.jpg",
       chrome: "vzrmcp · LINUX VM · APPLE CONTAINER (ARM64)",
-      eyebrow: "02 · LINUX SANDBOX & HEADLESS CHROMIUM",
+      eyebrow: "06 · LINUX SANDBOX & HEADLESS CHROMIUM",
       title: "A real Linux VM & Chromium browser on your Mac — with zero Docker",
-      desc: "Powered by Apple's native container runtime, vzrmcp boots a persistent Debian arm64 micro-VM with Python 3.12, a shared /workspace folder, and Playwright-driven Chromium. Agents run shell commands and browse live sites while iOS previews update automatically.",
+      desc: "Powered by Apple's native container runtime, vzrmcp boots a persistent Debian arm64 micro-VM with Python 3.12, a shared /workspace folder, and Playwright-driven Chromium.",
       bullets: [
         "14 dedicated MCP tools (vm_exec, vm_read_file, browser_open, browser_click, browser_eval, vm_task).",
         "Loopback-only browser bridge (127.0.0.1:9223) with time-boxed, user-confirmed remote control tokens.",
@@ -77,13 +140,25 @@
       id: "models",
       src: "screenshots/models.jpg",
       chrome: "vzrmcp · LOCAL MODELS · OPENAI-COMPATIBLE (:7755)",
-      eyebrow: "03 · LOCAL GGUF MODELS OVER WI-FI",
+      eyebrow: "07 · LOCAL GGUF MODELS OVER WI-FI",
       title: "Run private GGUF models in isolated Apple containers for your iPhone",
-      desc: "Host local quantized models (Qwen2.5 1.5B, 3B, 7B) right on your Mac with an OpenAI-compatible Wi-Fi endpoint so Vezir and other local agents get fast, private inference alongside your MCP tool packs.",
+      desc: "Host local quantized models (Qwen2.5 1.5B, 3B, 7B) right on your Mac with an OpenAI-compatible Wi-Fi endpoint so Vezir and other local agents get fast, private inference.",
       bullets: [
         "One-click Download & Start for quantized Q4_K_M models with clear RAM and context readouts.",
         "OpenAI-compatible /v1 endpoint authenticated with your bridge bearer token over local Wi-Fi.",
         "Pairs cleanly with modular Tool Packs so smaller 1.5B–8B models never overflow their 8K context window."
+      ]
+    },
+    {
+      id: "v1-menubar",
+      src: "screenshots/v1-menubar.jpg",
+      chrome: "vzrmcp v1.0.0 · NATIVE MACOS MENUBAREXTRA POPOVER",
+      eyebrow: "08 · NATIVE MENUBAREXTRA POPOVER",
+      title: "Quietly runs in your menu bar at 0.0% idle CPU via SSE",
+      desc: "Closing the main window keeps phoned running silently in the macOS menu bar with instant access to Bridge Server, Phone Mirroring, Apple container VMs, and pending pairing/approval alerts.",
+      bullets: [
+        "Surfaces pending pairing requests and Policy Firewall approvals right at the top of the popover.",
+        "Toggle Bridge Server, Phone Mirroring, and local Apple container VMs in one click."
       ]
     }
   ];
@@ -163,7 +238,14 @@
   document.querySelectorAll("[data-open-lightbox]").forEach((el) => {
     el.addEventListener("click", () => {
       const raw = el.dataset.openLightbox;
-      const idx = raw === "current" ? activeShotIndex : Number(raw);
+      let idx = 0;
+      if (raw === "current") {
+        idx = activeShotIndex;
+      } else if (raw === "hero") {
+        idx = root.getAttribute("data-theme") === "dark" ? 1 : 0;
+      } else {
+        idx = Number(raw);
+      }
       openLightbox(idx);
     });
   });
