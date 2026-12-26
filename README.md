@@ -12,6 +12,10 @@
 > **Building an iOS AI agent app?** Embed **[`apple/LocalMCPKit`](apple/LocalMCPKit/README.md)** (zero dependencies, 100% App-Store-safe).
 > **Shipping macOS builds?** See **[Developer ID & Notarization Guide](docs/DISTRIBUTION.md)**.
 
+<p align="center">
+  <a href="https://mesutcydev.github.io/vzrmcp/video/vzrmcp-promo.mp4"><img src="docs/video/vzrmcp-promo-play.jpg" width="360" alt="Watch the 33-second vzrmcp promo video"></a>
+</p>
+
 ## Universal Tool Packs (`v1.1.0`)
 
 On-device iOS models (3B–8B) have tight context windows. Toggle packs individually in **vzrmcp → Tools** (persisted in `~/Library/Application Support/vzrmcp/config.json`) to expose only what each agent needs. The 4 core packs default **ON**; the 4 opt-in packs default **OFF**:
