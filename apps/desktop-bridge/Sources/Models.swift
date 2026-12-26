@@ -65,6 +65,10 @@ struct ToolPackInfo: Identifiable, Equatable, Hashable {
         case "mac_workspace": return "folder"
         case "linux_vm": return "cpu"
         case "phone": return "iphone.gen3"
+        case "memory": return "brain.head.profile"
+        case "dev_git": return "chevron.left.forwardslash.chevron.right"
+        case "apple_pim": return "calendar"
+        case "mac_media": return "play.rectangle"
         default: return "wrench.and.screwdriver"
         }
     }

@@ -6,12 +6,16 @@
 //!   phoned devices
 //!   phoned doctor
 
+mod dev_tools;
 mod http;
 mod linux_vm;
 mod mac_tools;
 mod mcp;
+mod media_tools;
+mod memory_tools;
 mod packs;
 mod pairing;
+mod pim_tools;
 mod transports;
 mod web_tools;
 

@@ -364,6 +364,10 @@ pub fn web_fetch(args: &JsonValue) -> JsonValue {
         .and_then(|v| v.as_u64())
         .unwrap_or(15)
         .clamp(3, 25);
+    let include_links = args
+        .get("include_links")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
 
     let resp = match fetch_url_following_public_redirects(
         url,
@@ -379,7 +383,7 @@ pub fn web_fetch(args: &JsonValue) -> JsonValue {
         || (!ct_lower.contains("json") && !ct_lower.contains("text/plain") && resp.body.contains("<html"));
 
     let (title, raw_content) = if is_html {
-        html_to_markdown(&resp.body)
+        html_to_markdown_with_options(&resp.body, include_links)
     } else {
         (String::new(), resp.body)
     };
@@ -644,14 +648,28 @@ fn collapse_ws(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+#[cfg(test)]
 pub fn html_to_markdown(html: &str) -> (String, String) {
+    html_to_markdown_with_options(html, true)
+}
+
+pub fn html_to_markdown_with_options(html: &str, include_links: bool) -> (String, String) {
     let title = extract_title(html);
     let cleaned = strip_comments_and_blocks(html);
     let mut md = String::with_capacity(cleaned.len() / 2);
     let mut rest = cleaned.as_str();
+    let mut active_link: Option<(String, String)> = None;
+
+    let push_text = |text: &str, md: &mut String, active_link: &mut Option<(String, String)>| {
+        if let Some((_, ref mut label)) = active_link {
+            label.push_str(text);
+        } else {
+            md.push_str(text);
+        }
+    };
 
     while let Some(lt) = rest.find('<') {
-        md.push_str(&rest[..lt]);
+        push_text(&rest[..lt], &mut md, &mut active_link);
         let after_lt = &rest[lt + 1..];
         let Some(gt) = after_lt.find('>') else {
             break;
@@ -666,6 +684,33 @@ pub fn html_to_markdown(html: &str) -> (String, String) {
         let is_closing = tag_lower.starts_with('/');
 
         match tag_name {
+            "a" if include_links && !is_closing => {
+                if let Some((href, label)) = active_link.take() {
+                    let clean_label = collapse_ws(&decode_html_entities(&label));
+                    if !clean_label.is_empty() && clean_label != href {
+                        md.push_str(&format!("[{clean_label}]({href})"));
+                    } else if !clean_label.is_empty() {
+                        md.push_str(&clean_label);
+                    }
+                }
+                if let Some(raw_href) = extract_attr(tag_raw, "href") {
+                    let decoded_href = decode_html_entities(raw_href.trim());
+                    let lower_href = decoded_href.to_ascii_lowercase();
+                    if lower_href.starts_with("http://") || lower_href.starts_with("https://") {
+                        active_link = Some((decoded_href, String::new()));
+                    }
+                }
+            }
+            "a" if include_links && is_closing => {
+                if let Some((href, label)) = active_link.take() {
+                    let clean_label = collapse_ws(&decode_html_entities(&label));
+                    if !clean_label.is_empty() && clean_label != href {
+                        md.push_str(&format!("[{clean_label}]({href})"));
+                    } else if !clean_label.is_empty() {
+                        md.push_str(&clean_label);
+                    }
+                }
+            }
             "h1" if !is_closing => md.push_str("\n\n# "),
             "h2" if !is_closing => md.push_str("\n\n## "),
             "h3" if !is_closing => md.push_str("\n\n### "),
@@ -674,15 +719,33 @@ pub fn html_to_markdown(html: &str) -> (String, String) {
             "h6" if !is_closing => md.push_str("\n\n###### "),
             "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => md.push_str("\n\n"),
             "li" if !is_closing => md.push_str("\n- "),
-            "br" => md.push('\n'),
+            "br" => push_text("\n", &mut md, &mut active_link),
             "p" | "div" | "section" | "article" | "main" | "tr" | "blockquote" | "pre" | "ul"
-            | "ol" | "table" | "header" => md.push('\n'),
-            "td" | "th" => md.push_str(" | "),
+            | "ol" | "table" | "header" => {
+                if let Some((href, label)) = active_link.take() {
+                    let clean_label = collapse_ws(&decode_html_entities(&label));
+                    if !clean_label.is_empty() && clean_label != href {
+                        md.push_str(&format!("[{clean_label}]({href})"));
+                    } else if !clean_label.is_empty() {
+                        md.push_str(&clean_label);
+                    }
+                }
+                md.push('\n');
+            }
+            "td" | "th" => push_text(" | ", &mut md, &mut active_link),
             _ => {}
         }
         rest = &after_lt[gt + 1..];
     }
-    md.push_str(rest);
+    push_text(rest, &mut md, &mut active_link);
+    if let Some((href, label)) = active_link.take() {
+        let clean_label = collapse_ws(&decode_html_entities(&label));
+        if !clean_label.is_empty() && clean_label != href {
+            md.push_str(&format!("[{clean_label}]({href})"));
+        } else if !clean_label.is_empty() {
+            md.push_str(&clean_label);
+        }
+    }
 
     let decoded = decode_html_entities(&md);
     let mut lines = Vec::new();
@@ -703,6 +766,146 @@ pub fn html_to_markdown(html: &str) -> (String, String) {
         lines.pop();
     }
     (title, lines.join("\n"))
+}
+
+fn strip_cdata(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed.strip_prefix("<![CDATA[") {
+        if let Some(inner) = rest.strip_suffix("]]>") {
+            return inner;
+        }
+    }
+    trimmed
+}
+
+fn extract_xml_tag_text(block: &str, tag: &str) -> Option<String> {
+    let lower = block.to_ascii_lowercase();
+    let needle = format!("<{tag}");
+    let mut pos = 0usize;
+    while let Some(rel) = lower[pos..].find(&needle) {
+        let start = pos + rel;
+        let next_ch = lower.as_bytes().get(start + needle.len()).copied();
+        if !matches!(next_ch, Some(b'>' | b' ' | b'\t' | b'\n' | b'\r' | b'/')) {
+            pos = start + needle.len();
+            continue;
+        }
+        let rel_gt = lower[start..].find('>')?;
+        let open_end = start + rel_gt;
+        if block[start..open_end].trim_end().ends_with('/') {
+            // Self-closing tag: check for Atom href attribute on <link .../>
+            if tag == "link" {
+                if let Some(href) = extract_attr(&block[start..=open_end], "href") {
+                    return Some(decode_html_entities(&href));
+                }
+            }
+            pos = open_end + 1;
+            continue;
+        }
+        let close_pat = format!("</{tag}>");
+        let close_rel = lower[open_end + 1..].find(&close_pat)?;
+        let raw = &block[open_end + 1..open_end + 1 + close_rel];
+        let unwrapped = strip_cdata(raw);
+        let decoded = decode_html_entities(unwrapped);
+        let text = collapse_ws(&decode_html_entities(&strip_all_tags(&decoded)));
+        return Some(text);
+    }
+    None
+}
+
+fn extract_xml_blocks<'a>(xml: &'a str, tag: &str) -> Vec<&'a str> {
+    let lower = xml.to_ascii_lowercase();
+    let open_needle = format!("<{tag}");
+    let close_needle = format!("</{tag}>");
+    let mut blocks = Vec::new();
+    let mut pos = 0usize;
+    while let Some(rel) = lower[pos..].find(&open_needle) {
+        let start = pos + rel;
+        let next_ch = lower.as_bytes().get(start + open_needle.len()).copied();
+        if !matches!(next_ch, Some(b'>' | b' ' | b'\t' | b'\n' | b'\r')) {
+            pos = start + open_needle.len();
+            continue;
+        }
+        let Some(rel_gt) = lower[start..].find('>') else { break };
+        let body_start = start + rel_gt + 1;
+        let Some(rel_close) = lower[body_start..].find(&close_needle) else { break };
+        let body_end = body_start + rel_close;
+        blocks.push(&xml[body_start..body_end]);
+        pos = body_end + close_needle.len();
+    }
+    blocks
+}
+
+pub fn parse_rss_or_atom(xml: &str, max_items: usize) -> (String, Vec<JsonValue>) {
+    let feed_title = extract_xml_tag_text(xml, "title").unwrap_or_default();
+    let rss_items = extract_xml_blocks(xml, "item");
+    let raw_items = if !rss_items.is_empty() {
+        rss_items
+    } else {
+        extract_xml_blocks(xml, "entry")
+    };
+
+    let mut items = Vec::new();
+    for block in raw_items.into_iter().take(max_items) {
+        let title = extract_xml_tag_text(block, "title").unwrap_or_default();
+        let link = extract_xml_tag_text(block, "link").unwrap_or_default();
+        let published = extract_xml_tag_text(block, "pubdate")
+            .or_else(|| extract_xml_tag_text(block, "published"))
+            .or_else(|| extract_xml_tag_text(block, "updated"))
+            .unwrap_or_default();
+        let summary_raw = extract_xml_tag_text(block, "description")
+            .or_else(|| extract_xml_tag_text(block, "summary"))
+            .or_else(|| extract_xml_tag_text(block, "content"))
+            .unwrap_or_default();
+        let (summary, _) = truncate_chars(&summary_raw, 400);
+        if title.is_empty() && link.is_empty() {
+            continue;
+        }
+        items.push(JsonValue::object(vec![
+            ("title", JsonValue::String(title)),
+            ("link", JsonValue::String(link)),
+            ("published", JsonValue::String(published)),
+            ("summary", JsonValue::String(summary)),
+        ]));
+    }
+    (feed_title, items)
+}
+
+pub fn web_rss_fetch(args: &JsonValue) -> JsonValue {
+    let url = args.get("url").and_then(|v| v.as_str()).unwrap_or("").trim();
+    if url.is_empty() {
+        return JsonValue::object(vec![("error", JsonValue::String("Missing required argument 'url'.".into()))]);
+    }
+    let max_items = args
+        .get("max_items")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(10)
+        .clamp(1, 25) as usize;
+    let timeout_s = args
+        .get("timeout_s")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(15)
+        .clamp(3, 25);
+
+    let resp = match fetch_url_following_public_redirects(
+        url,
+        timeout_s,
+        "application/rss+xml,application/atom+xml,application/xml,text/xml;q=0.9,*/*;q=0.5",
+    ) {
+        Ok(r) => r,
+        Err(e) => return JsonValue::object(vec![("error", JsonValue::String(e))]),
+    };
+
+    let (feed_title, items) = parse_rss_or_atom(&resp.body, max_items);
+    let count = items.len();
+    JsonValue::object(vec![
+        ("ok", JsonValue::Bool(true)),
+        ("url", JsonValue::String(url.into())),
+        ("final_url", JsonValue::String(resp.final_url)),
+        ("status", JsonValue::Number(resp.status as f64)),
+        ("feed_title", JsonValue::String(feed_title)),
+        ("count", JsonValue::Number(count as f64)),
+        ("items", JsonValue::Array(items)),
+    ])
 }
 
 fn extract_attr(tag: &str, name: &str) -> Option<String> {
@@ -866,5 +1069,53 @@ mod tests {
         assert_eq!(rows[0].1, "https://example.com/docs");
         assert_eq!(rows[0].2, "Read the official documentation.");
         assert_eq!(rows[1].1, "https://rust-lang.org");
+    }
+
+    #[test]
+    fn html_to_markdown_preserves_http_links_and_skips_javascript() {
+        let html = r#"
+            <p>Visit <a href="https://example.com/docs">Docs</a> or <a href="javascript:alert(1)">Bad</a>.</p>
+        "#;
+        let (_, with_links) = html_to_markdown_with_options(html, true);
+        assert!(with_links.contains("[Docs](https://example.com/docs)"), "got: {with_links}");
+        assert!(!with_links.contains("javascript:"));
+        let (_, no_links) = html_to_markdown_with_options(html, false);
+        assert!(no_links.contains("Visit Docs or Bad."), "got: {no_links}");
+    }
+
+    #[test]
+    fn rss_and_atom_parser_extracts_items() {
+        let rss = r#"
+            <rss version="2.0"><channel>
+              <title>Example News</title>
+              <item>
+                <title><![CDATA[Hello &amp; World]]></title>
+                <link>https://example.com/1</link>
+                <pubDate>Mon, 21 Dec 2026 10:00:00 GMT</pubDate>
+                <description>&lt;p&gt;First &lt;b&gt;story&lt;/b&gt;.&lt;/p&gt;</description>
+              </item>
+            </channel></rss>
+        "#;
+        let (title, items) = parse_rss_or_atom(rss, 5);
+        assert_eq!(title, "Example News");
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].get("link").and_then(|v| v.as_str()), Some("https://example.com/1"));
+        assert!(items[0].get("summary").and_then(|v| v.as_str()).unwrap().contains("First story."));
+
+        let atom = r#"
+            <feed xmlns="http://www.w3.org/2005/Atom">
+              <title>Atom Feed</title>
+              <entry>
+                <title>Release 1.0</title>
+                <link href="https://example.com/atom/1"/>
+                <updated>2026-12-26T00:00:00Z</updated>
+                <summary>Shipped today.</summary>
+              </entry>
+            </feed>
+        "#;
+        let (atitle, aitems) = parse_rss_or_atom(atom, 5);
+        assert_eq!(atitle, "Atom Feed");
+        assert_eq!(aitems.len(), 1);
+        assert_eq!(aitems[0].get("link").and_then(|v| v.as_str()), Some("https://example.com/atom/1"));
     }
 }

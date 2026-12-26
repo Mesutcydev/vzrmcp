@@ -1030,6 +1030,25 @@ impl PairingManager {
         Ok((client, token))
     }
 
+    pub fn update_client_packs(
+        &mut self,
+        client_id: &str,
+        allowed_packs: &[String],
+        default_enabled_packs: &[String],
+    ) -> Result<PairedClient, String> {
+        let packs = normalize_packs(allowed_packs, default_enabled_packs);
+        if packs.is_empty() {
+            return Err("Select at least one tool pack for this client.".into());
+        }
+        let Some(client) = self.clients.iter_mut().find(|c| c.client_id == client_id) else {
+            return Err(format!("Unknown paired client: {client_id}"));
+        };
+        client.allowed_packs = packs;
+        let snapshot = client.clone();
+        self.save_clients()?;
+        Ok(snapshot)
+    }
+
     pub fn revoke_client(&mut self, client_id: &str) -> Result<bool, String> {
         let before = self.clients.len();
         self.clients.retain(|c| c.client_id != client_id);
@@ -1221,6 +1240,34 @@ mod tests {
         assert!(mgr
             .submit_pairing_request(&session.pair_id, &session.pair_secret, "Late", "", "", "1.2.3.4")
             .is_err());
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn update_client_packs_persists_changes() {
+        let path = temp_clients_path("update_packs");
+        let mut mgr = PairingManager::load_or_default(path.clone());
+        let defaults = vec!["web".to_string()];
+        let (client, _) = mgr
+            .create_manual_client("Tablet", &["web".to_string()], &defaults)
+            .expect("create");
+        let updated = mgr
+            .update_client_packs(
+                &client.client_id,
+                &["web".to_string(), "mac_workspace".to_string()],
+                &defaults,
+            )
+            .expect("update");
+        assert_eq!(updated.allowed_packs, vec!["web".to_string(), "mac_workspace".to_string()]);
+
+        let reloaded = PairingManager::load_or_default(path.clone());
+        let found = reloaded
+            .list_clients()
+            .into_iter()
+            .find(|c| c.client_id == client.client_id)
+            .expect("reloaded client");
+        assert_eq!(found.allowed_packs, vec!["web".to_string(), "mac_workspace".to_string()]);
+        assert!(mgr.update_client_packs("cli-missing", &["web".to_string()], &defaults).is_err());
         let _ = fs::remove_file(&path);
     }
 }

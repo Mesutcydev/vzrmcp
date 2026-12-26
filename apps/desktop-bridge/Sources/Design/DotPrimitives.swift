@@ -121,6 +121,46 @@ struct DotPackGlyph: View {
                 ".W.R.W.",
                 ".WWWWW.",
             ]
+        case "memory":
+            return [
+                ".WW.WW.",
+                "W..W..W",
+                "W.W.W.W",
+                "W..R..W",
+                "W.W.W.W",
+                ".W...W.",
+                "..WWW..",
+            ]
+        case "dev_git":
+            return [
+                "..W..W.",
+                ".W...W.",
+                "W...W..",
+                "W..R..W",
+                ".W..W..",
+                "..W.W..",
+                "..W.W..",
+            ]
+        case "apple_pim":
+            return [
+                ".W...W.",
+                "WWWWWWW",
+                "W.....W",
+                "W.W.W.W",
+                "W..R..W",
+                "W.W.W.W",
+                "WWWWWWW",
+            ]
+        case "mac_media":
+            return [
+                "WWWWWWW",
+                "W.....W",
+                "W.WW..W",
+                "W.WWR.W",
+                "W.WW..W",
+                "W.....W",
+                "WWWWWWW",
+            ]
         default:
             return [
                 "WWWWWWW",

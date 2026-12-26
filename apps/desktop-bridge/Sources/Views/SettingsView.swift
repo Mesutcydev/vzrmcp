@@ -95,11 +95,29 @@ struct SettingsView: View {
                     .disabled(vmStore.vm.workspaceHost.isEmpty)
                 }
             }
+
+            Section("Updates") {
+                LabeledContent("Version") {
+                    HStack(spacing: 10) {
+                        Text(verbatim: versionDisplay)
+                            .font(.system(.caption, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                        CheckForUpdatesButton()
+                            .controlSize(.small)
+                    }
+                }
+
+                Toggle("Automatically check for updates", isOn: Binding(
+                    get: { AppUpdater.shared.automaticallyChecksForUpdates },
+                    set: { AppUpdater.shared.setAutomaticallyChecksForUpdates($0) }
+                ))
+                .disabled(!AppUpdater.shared.isConfigured)
+            }
         }
         .formStyle(.grouped)
         .scrollContentBackground(.hidden)
         .background(VZ.Palette.ground)
-        .frame(width: 500, height: 510)
+        .frame(width: 500, height: 590)
         .onAppear { portText = String(controller.port) }
         .alert("Rotate Internal Bridge Key?", isPresented: $confirmRotate) {
             Button("Rotate", role: .destructive) { controller.rotateToken() }
@@ -115,6 +133,13 @@ struct SettingsView: View {
         } message: {
             Text("All paired iOS and MCP clients will be disconnected immediately and must pair again.")
         }
+    }
+
+    private var versionDisplay: String {
+        let info = Bundle.main.infoDictionary ?? [:]
+        let short = info["CFBundleShortVersionString"] as? String ?? controller.appVersion
+        let build = info["CFBundleVersion"] as? String ?? ""
+        return build.isEmpty ? short : "\(short) (\(build))"
     }
 
     private func commitPort() {

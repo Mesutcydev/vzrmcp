@@ -16,15 +16,23 @@ pub enum ToolPackId {
     MacWorkspace,
     LinuxVm,
     Phone,
+    Memory,
+    DevGit,
+    ApplePim,
+    MacMedia,
 }
 
 impl ToolPackId {
-    pub const fn all() -> [ToolPackId; 4] {
+    pub const fn all() -> [ToolPackId; 8] {
         [
             ToolPackId::Web,
             ToolPackId::MacWorkspace,
             ToolPackId::LinuxVm,
             ToolPackId::Phone,
+            ToolPackId::Memory,
+            ToolPackId::DevGit,
+            ToolPackId::ApplePim,
+            ToolPackId::MacMedia,
         ]
     }
 
@@ -34,6 +42,10 @@ impl ToolPackId {
             Self::MacWorkspace => "mac_workspace",
             Self::LinuxVm => "linux_vm",
             Self::Phone => "phone",
+            Self::Memory => "memory",
+            Self::DevGit => "dev_git",
+            Self::ApplePim => "apple_pim",
+            Self::MacMedia => "mac_media",
         }
     }
 
@@ -43,8 +55,19 @@ impl ToolPackId {
             "mac_workspace" | "mac" | "workspace" | "macos" => Some(Self::MacWorkspace),
             "linux_vm" | "vm" | "sandbox" | "linux" => Some(Self::LinuxVm),
             "phone" | "phone_control" | "ios" => Some(Self::Phone),
+            "memory" | "notes_memory" | "agent_memory" => Some(Self::Memory),
+            "dev_git" | "git" | "dev" | "developer" => Some(Self::DevGit),
+            "apple_pim" | "pim" | "calendar" | "reminders" | "notes" => Some(Self::ApplePim),
+            "mac_media" | "media" | "screen" => Some(Self::MacMedia),
             _ => None,
         }
+    }
+
+    pub const fn default_enabled(&self) -> bool {
+        matches!(
+            self,
+            Self::Web | Self::MacWorkspace | Self::LinuxVm | Self::Phone
+        )
     }
 
     pub const fn display_name(&self) -> &'static str {
@@ -53,6 +76,10 @@ impl ToolPackId {
             Self::MacWorkspace => "Mac Workspace",
             Self::LinuxVm => "Linux Sandbox & Browser",
             Self::Phone => "Phone Control",
+            Self::Memory => "Shared Memory",
+            Self::DevGit => "Developer & Git",
+            Self::ApplePim => "Apple PIM",
+            Self::MacMedia => "Mac Media & Screen",
         }
     }
 
@@ -62,6 +89,10 @@ impl ToolPackId {
             Self::MacWorkspace => "Browse/search user-shared folders, clipboard, Shortcuts, and notifications.",
             Self::LinuxVm => "Apple container Linux arm64 micro-VM with Python shell, workspace, and Chromium.",
             Self::Phone => "Observe and automate iPhone or Simulator screens behind the Policy Firewall.",
+            Self::Memory => "Persistent shared memory store across paired iOS and desktop agents.",
+            Self::DevGit => "Git inspection/commits and approval-gated shell commands inside shared folders.",
+            Self::ApplePim => "Calendar events, Reminders, and Apple Notes via macOS Automation.",
+            Self::MacMedia => "PII-redacted Mac screen OCR and Music/Spotify/volume control.",
         }
     }
 
@@ -72,32 +103,45 @@ impl ToolPackId {
             Self::MacWorkspace => 720,
             Self::LinuxVm => 1550,
             Self::Phone => 1650,
+            Self::Memory => 280,
+            Self::DevGit => 520,
+            Self::ApplePim => 680,
+            Self::MacMedia => 220,
         }
     }
 
     pub fn pack_for_tool(name: &str) -> Option<Self> {
         match name {
-            "web_search" | "web_fetch" => Some(Self::Web),
+            "web_search" | "web_fetch" | "web_rss_fetch" => Some(Self::Web),
             "mac_list_files"
             | "mac_read_file"
+            | "mac_read_document"
             | "mac_search_files"
+            | "mac_spotlight_search"
             | "mac_write_file"
+            | "mac_edit_file"
             | "mac_clipboard_read"
             | "mac_clipboard_write"
             | "mac_run_shortcut"
-            | "mac_notify" => Some(Self::MacWorkspace),
+            | "mac_notify"
+            | "mac_system_info"
+            | "mac_open" => Some(Self::MacWorkspace),
             "vm_status"
             | "vm_start"
             | "vm_stop"
             | "vm_exec"
             | "vm_read_file"
             | "vm_write_file"
+            | "vm_edit_file"
+            | "vm_delete_file"
             | "vm_list_files"
             | "browser_open"
             | "browser_read"
+            | "browser_elements"
             | "browser_click"
             | "browser_type"
             | "browser_scroll"
+            | "browser_back"
             | "browser_eval"
             | "vm_task" => Some(Self::LinuxVm),
             "phone_list_devices"
@@ -110,6 +154,19 @@ impl ToolPackId {
             | "phone_recipe_run"
             | "phone_recipe_delete"
             | "phone_policy_status" => Some(Self::Phone),
+            "memory_save" | "memory_search" | "memory_list" | "memory_delete" => Some(Self::Memory),
+            "git_status" | "git_diff" | "git_log" | "git_commit" | "mac_run_command" => {
+                Some(Self::DevGit)
+            }
+            "mac_calendar_list"
+            | "mac_calendar_create"
+            | "mac_reminders_list"
+            | "mac_reminders_create"
+            | "mac_reminders_complete"
+            | "mac_notes_search"
+            | "mac_notes_read"
+            | "mac_notes_create" => Some(Self::ApplePim),
+            "mac_screen_read" | "mac_media_control" => Some(Self::MacMedia),
             _ => None,
         }
     }
@@ -125,7 +182,9 @@ impl Default for HubConfig {
     fn default() -> Self {
         let mut enabled_packs = BTreeSet::new();
         for p in ToolPackId::all() {
-            enabled_packs.insert(p);
+            if p.default_enabled() {
+                enabled_packs.insert(p);
+            }
         }
         Self {
             enabled_packs,
@@ -267,7 +326,7 @@ impl HubConfig {
     pub fn is_tool_enabled(&self, tool_name: &str) -> bool {
         match ToolPackId::pack_for_tool(tool_name) {
             Some(pack) => self.is_pack_enabled(pack),
-            None => true,
+            None => false,
         }
     }
 
@@ -350,16 +409,26 @@ impl HubConfig {
         let mut total_tokens = 0usize;
 
         for pack in ToolPackId::all() {
-            let names: Vec<String> = all_tools
-                .iter()
-                .filter_map(|t| t.get("name").and_then(|v| v.as_str()))
-                .filter(|name| ToolPackId::pack_for_tool(name) == Some(pack))
-                .map(|s| s.to_string())
-                .collect();
+            let mut names = Vec::new();
+            let mut schema_bytes = 0usize;
+            for tool in all_tools {
+                if let Some(name) = tool.get("name").and_then(|v| v.as_str()) {
+                    if ToolPackId::pack_for_tool(name) == Some(pack) {
+                        names.push(name.to_string());
+                        schema_bytes += tool.to_json_string().len();
+                    }
+                }
+            }
+            let est_tokens = if schema_bytes > 0 {
+                let raw = (schema_bytes + 3) / 4;
+                ((raw + 9) / 10) * 10
+            } else {
+                pack.estimated_tokens()
+            };
             let enabled = self.is_pack_enabled(pack);
             if enabled {
                 total_enabled_tools += names.len();
-                total_tokens += pack.estimated_tokens();
+                total_tokens += est_tokens;
             }
             pack_entries.push(JsonValue::object(vec![
                 ("id", JsonValue::String(pack.as_str().into())),
@@ -367,7 +436,7 @@ impl HubConfig {
                 ("description", JsonValue::String(pack.description().into())),
                 ("enabled", JsonValue::Bool(enabled)),
                 ("tool_count", JsonValue::Number(names.len() as f64)),
-                ("estimated_tokens", JsonValue::Number(pack.estimated_tokens() as f64)),
+                ("estimated_tokens", JsonValue::Number(est_tokens as f64)),
                 (
                     "tools",
                     JsonValue::Array(names.into_iter().map(JsonValue::String).collect()),

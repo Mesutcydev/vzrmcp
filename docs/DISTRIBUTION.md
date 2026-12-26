@@ -63,7 +63,15 @@ bash scripts/release-notarized.sh
 
 Never commit `.p8` private keys or credential JSON files into the repository.
 
-### 3. Outputs
-- `dist/vzrmcp-v1.0.0-arm64.dmg` (signed + stapled drag-to-Applications disk image)
-- `dist/vzrmcp-v1.0.0-arm64.zip` (re-packed after stapling `vzrmcp.app`)
+### 3. Sparkle 2 Auto-Updates & Appcast
+`vzrmcp.app` embeds **Sparkle 2** (`Contents/Frameworks/Sparkle.framework`), pointed at:
+- Feed URL (`SUFeedURL`): `https://mesutcydev.github.io/vzrmcp/appcast.xml`
+- Keychain signing account: `vzrmcp` (generated via `.sparkle/bin/generate_keys --account vzrmcp`)
+
+`scripts/build-macos-bridge.sh` embeds `Sparkle.framework`, signs its XPC services / `Updater.app` / `Autoupdate` inside-out with Hardened Runtime + timestamp, and injects `SUPublicEDKey` into `Info.plist`. `scripts/release-notarized.sh` auto-detects `~/.blitz/asc-credentials.json` (when no explicit notary credentials are passed), submits and staples the DMG + `.app`, re-packs the ZIP, verifies Gatekeeper (`spctl`), and generates + verifies the EdDSA-signed `docs/appcast.xml`.
+
+### 4. Outputs
+- `dist/vzrmcp-v1.1.0-arm64.dmg` (signed + stapled drag-to-Applications disk image)
+- `dist/vzrmcp-v1.1.0-arm64.zip` (re-packed after stapling `vzrmcp.app`, referenced by Sparkle)
 - `dist/SHA256SUMS.txt`
+- `docs/appcast.xml` (EdDSA-signed Sparkle feed published via GitHub Pages)

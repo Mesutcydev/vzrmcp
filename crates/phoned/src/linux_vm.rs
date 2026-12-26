@@ -70,12 +70,16 @@ pub const TOOL_NAMES: &[&str] = &[
     "vm_exec",
     "vm_read_file",
     "vm_write_file",
+    "vm_edit_file",
+    "vm_delete_file",
     "vm_list_files",
     "browser_open",
     "browser_read",
+    "browser_elements",
     "browser_click",
     "browser_type",
     "browser_scroll",
+    "browser_back",
     "browser_eval",
 ];
 
@@ -576,12 +580,16 @@ impl LinuxVmHost {
                             ("vm_exec", JsonValue::String("execute".into())),
                             ("vm_read_file", JsonValue::String("read".into())),
                             ("vm_write_file", JsonValue::String("workspace-write".into())),
+                            ("vm_edit_file", JsonValue::String("workspace-write".into())),
+                            ("vm_delete_file", JsonValue::String("workspace-delete".into())),
                             ("vm_list_files", JsonValue::String("read".into())),
                             ("browser_open", JsonValue::String("network".into())),
                             ("browser_read", JsonValue::String("read".into())),
+                            ("browser_elements", JsonValue::String("read".into())),
                             ("browser_click", JsonValue::String("interactive-write".into())),
                             ("browser_type", JsonValue::String("interactive-write".into())),
                             ("browser_scroll", JsonValue::String("read".into())),
+                            ("browser_back", JsonValue::String("network".into())),
                             ("browser_eval", JsonValue::String("code-eval".into())),
                             ("vm_task", JsonValue::String("composite".into())),
                         ]),
@@ -1030,6 +1038,98 @@ impl LinuxVmHost {
         }
     }
 
+    pub fn edit_file(&self, args: &JsonValue) -> JsonValue {
+        let raw_path = args.get("path").and_then(|v| v.as_str()).unwrap_or("");
+        let rel = match safe_rel_path(raw_path) {
+            Ok(p) if !p.as_os_str().is_empty() => p,
+            Ok(_) => return error("path is required"),
+            Err(e) => return error(&e),
+        };
+        let old_text = match args.get("old_text").and_then(|v| v.as_str()) {
+            Some(s) if !s.is_empty() => s,
+            _ => return error("old_text is required"),
+        };
+        let new_text = match args.get("new_text").and_then(|v| v.as_str()) {
+            Some(s) => s,
+            None => return error("new_text is required"),
+        };
+        let replace_all = args.get("replace_all").and_then(|v| v.as_bool()).unwrap_or(false);
+        let target = match self.resolve_workspace_path(&rel, false) {
+            Ok(p) => p,
+            Err(e) => return error(&e),
+        };
+        let original = match fs::read_to_string(&target) {
+            Ok(s) => s,
+            Err(e) => return error(&format!("Couldn't read /workspace/{}: {e}", rel.display())),
+        };
+        let count = original.matches(old_text).count();
+        if count == 0 {
+            return error("old_text was not found in the file");
+        }
+        if count > 1 && !replace_all {
+            return error(&format!("old_text matched {count} times; provide more context or set replace_all=true"));
+        }
+        let updated = if replace_all {
+            original.replace(old_text, new_text)
+        } else {
+            original.replacen(old_text, new_text, 1)
+        };
+        if updated.len() > MAX_FILE_BYTES {
+            return error("edited file would exceed 200 KB limit");
+        }
+        match fs::write(&target, updated.as_bytes()) {
+            Ok(()) => {
+                let replacements = if replace_all { count } else { 1 };
+                self.record("edit_file", &format!("/workspace/{} · {} edit(s)", rel.display(), replacements), None, 0, false, true, "");
+                JsonValue::object(vec![
+                    ("ok", JsonValue::Bool(true)),
+                    ("path", JsonValue::String(format!("{}/{}", WORKSPACE_MOUNT, rel.display()))),
+                    ("replacements", JsonValue::Number(replacements as f64)),
+                    ("bytes", JsonValue::Number(updated.len() as f64)),
+                ])
+            }
+            Err(e) => error(&format!("Couldn't write edited file: {e}")),
+        }
+    }
+
+    pub fn delete_file(&self, args: &JsonValue) -> JsonValue {
+        let raw_path = args.get("path").and_then(|v| v.as_str()).unwrap_or("");
+        let rel = match safe_rel_path(raw_path) {
+            Ok(p) if !p.as_os_str().is_empty() => p,
+            Ok(_) => return error("path is required"),
+            Err(e) => return error(&e),
+        };
+        if rel.components().any(|c| c.as_os_str() == ".vzrmcp") {
+            return error("Refusing to delete internal .vzrmcp helper files");
+        }
+        let target = match self.resolve_workspace_path(&rel, false) {
+            Ok(p) => p,
+            Err(e) => return error(&e),
+        };
+        let meta = match fs::symlink_metadata(&target) {
+            Ok(m) => m,
+            Err(e) => return error(&format!("No such file or folder /workspace/{}: {e}", rel.display())),
+        };
+        if meta.file_type().is_symlink() {
+            return error("Refusing to delete symlink");
+        }
+        let res = if meta.is_dir() {
+            fs::remove_dir(&target)
+        } else {
+            fs::remove_file(&target)
+        };
+        match res {
+            Ok(()) => {
+                self.record("delete_file", &format!("/workspace/{}", rel.display()), None, 0, false, true, "");
+                JsonValue::object(vec![
+                    ("ok", JsonValue::Bool(true)),
+                    ("deleted", JsonValue::String(format!("{}/{}", WORKSPACE_MOUNT, rel.display()))),
+                ])
+            }
+            Err(e) => error(&format!("Couldn't delete /workspace/{}: {e}", rel.display())),
+        }
+    }
+
     pub fn list_files(&self, args: &JsonValue) -> JsonValue {
         let raw_path = args.get("path").and_then(|v| v.as_str()).unwrap_or("");
         let rel = match safe_rel_path(raw_path) {
@@ -1409,6 +1509,7 @@ fn describe_browser_action(action: &str, args: &JsonValue) -> String {
     match action {
         "open" => format!("browser open {}", field("url")),
         "read" => "browser read".to_string(),
+        "elements" => "browser elements".to_string(),
         "click" => {
             let selector = field("selector");
             if !selector.is_empty() { format!("browser click {selector}") } else { format!("browser click “{}”", field("text")) }
@@ -1795,6 +1896,16 @@ mod tests {
 
         let write = host.write_file(&json::parse(r#"{"path":"notes/hello.txt","content":"hello from tests"}"#).unwrap());
         assert_eq!(write.get("ok").and_then(|v| v.as_bool()), Some(true));
+        let edit = host.edit_file(&json::parse(r#"{"path":"notes/hello.txt","old_text":"tests","new_text":"vzrmcp"}"#).unwrap());
+        assert_eq!(edit.get("ok").and_then(|v| v.as_bool()), Some(true));
+        let read = host.read_file(&json::parse(r#"{"path":"notes/hello.txt"}"#).unwrap());
+        assert_eq!(read.get("text").and_then(|v| v.as_str()), Some("hello from vzrmcp"));
+        let bad_del = host.delete_file(&json::parse(r#"{"path":".vzrmcp/browser_bridge.py"}"#).unwrap());
+        assert_eq!(bad_del.get("ok").and_then(|v| v.as_bool()), Some(false));
+        let del = host.delete_file(&json::parse(r#"{"path":"notes/hello.txt"}"#).unwrap());
+        assert_eq!(del.get("ok").and_then(|v| v.as_bool()), Some(true));
+        let write_again = host.write_file(&json::parse(r#"{"path":"notes/hello.txt","content":"hello from tests"}"#).unwrap());
+        assert_eq!(write_again.get("ok").and_then(|v| v.as_bool()), Some(true));
         let read = host.read_file(&json::parse(r#"{"path":"notes/hello.txt"}"#).unwrap());
         assert_eq!(read.get("text").and_then(|v| v.as_str()), Some("hello from tests"));
         let traversal = host.read_file(&json::parse(r#"{"path":"../secret"}"#).unwrap());
@@ -1805,13 +1916,13 @@ mod tests {
         assert!(paths.contains(&"notes/hello.txt"), "entries: {paths:?}");
         assert!(!paths.iter().any(|p| p.contains(".vzrmcp")), "hidden helper files must not be listed: {paths:?}");
 
-        // History has the newest first: write_file, then exec.
+        // History has the newest first: write_file, edit_file, delete_file, write_file.
         let history = host.status_json();
         let items = history.get("machine").and_then(|m| m.get("history")).and_then(|v| v.as_array()).unwrap();
-        assert_eq!(items.len(), 2);
+        assert_eq!(items.len(), 5);
         // Oldest first, so `history.last` is the newest command.
         assert_eq!(items[0].get("source").and_then(|v| v.as_str()), Some("shell"));
-        assert_eq!(items[1].get("source").and_then(|v| v.as_str()), Some("write_file"));
+        assert_eq!(items[4].get("source").and_then(|v| v.as_str()), Some("write_file"));
 
         let browser = host.browser("open", &json::parse(r#"{"url":"example.com"}"#).unwrap());
         assert_eq!(browser.get("ok").and_then(|v| v.as_bool()), Some(false), "no bridge in tests");
@@ -1825,9 +1936,9 @@ mod tests {
         let reopened = LinuxVmHost::with_options(vm_dir.clone(), 9392, Some(script.clone()));
         let reopened_status = reopened.status_json();
         let kept = reopened_status.get("machine").and_then(|m| m.get("history")).and_then(|v| v.as_array()).unwrap();
-        assert_eq!(kept.len(), 2);
+        assert_eq!(kept.len(), 5);
         assert_eq!(kept[0].get("command").and_then(|v| v.as_str()), Some("uname -a"));
-        assert_eq!(kept[1].get("command").and_then(|v| v.as_str()).map(|c| c.contains("notes/hello.txt")), Some(true));
+        assert_eq!(kept[4].get("command").and_then(|v| v.as_str()).map(|c| c.contains("notes/hello.txt")), Some(true));
         let _ = fs::remove_dir_all(&dir);
     }
 

@@ -8,7 +8,9 @@
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use phonecore::json::JsonValue;
 
@@ -26,6 +28,82 @@ pub fn fnv1a_hex(bytes: &[u8]) -> String {
         hash = hash.wrapping_mul(0x100000001b3);
     }
     format!("{hash:016x}")
+}
+
+/// Runs a subprocess with a wall-clock timeout and bounded pipe draining so
+/// stalled tools or large outputs never hang or deadlock an HTTP worker thread.
+pub fn run_command_with_timeout(
+    cmd: &mut Command,
+    stdin_bytes: Option<&[u8]>,
+    timeout: Duration,
+) -> Result<Output, String> {
+    if stdin_bytes.is_some() {
+        cmd.stdin(Stdio::piped());
+    } else {
+        cmd.stdin(Stdio::null());
+    }
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed to spawn process: {e}"))?;
+
+    if let (Some(data), Some(mut stdin)) = (stdin_bytes, child.stdin.take()) {
+        let payload = data.to_vec();
+        thread::spawn(move || {
+            let _ = stdin.write_all(&payload);
+        });
+    }
+
+    let stdout_handle = child.stdout.take().map(|mut pipe| {
+        thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = pipe.read_to_end(&mut buf);
+            buf
+        })
+    });
+    let stderr_handle = child.stderr.take().map(|mut pipe| {
+        thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = pipe.read_to_end(&mut buf);
+            buf
+        })
+    });
+
+    let started = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if started.elapsed() >= timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    drop(stdout_handle);
+                    drop(stderr_handle);
+                    return Err(format!("Command timed out after {}s.", timeout.as_secs()));
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("Failed waiting for process: {e}"));
+            }
+        }
+    };
+
+    let stdout = stdout_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    let stderr = stderr_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+
+    Ok(Output {
+        status,
+        stdout,
+        stderr,
+    })
 }
 
 fn canonical_roots(allowed_roots: &[PathBuf]) -> Vec<PathBuf> {
@@ -323,7 +401,7 @@ pub fn mac_search_files(allowed_roots: &[PathBuf], args: &JsonValue) -> JsonValu
     if query.is_empty() {
         return JsonValue::object(vec![("error", JsonValue::String("Missing required argument 'query'.".into()))]);
     }
-    let needle = query.to_ascii_lowercase();
+    let needle = query.to_lowercase();
     let max_results = args
         .get("max_results")
         .and_then(|v| v.as_u64())
@@ -400,7 +478,7 @@ fn search_recursive(
         }
         *visited_files += 1;
 
-        if name.to_ascii_lowercase().contains(needle) {
+        if name.to_lowercase().contains(needle) {
             matches.push(JsonValue::object(vec![
                 ("path", JsonValue::String(canon.to_string_lossy().into_owned())),
                 ("kind", JsonValue::String("filename".into())),
@@ -420,7 +498,7 @@ fn search_recursive(
         }
         let Ok(text) = std::str::from_utf8(&bytes) else { continue };
         for (idx, line) in text.lines().enumerate() {
-            if line.to_ascii_lowercase().contains(needle) {
+            if line.to_lowercase().contains(needle) {
                 let snippet: String = line.trim().chars().take(180).collect();
                 matches.push(JsonValue::object(vec![
                     ("path", JsonValue::String(canon.to_string_lossy().into_owned())),
@@ -469,6 +547,386 @@ pub fn commit_mac_write(target: &Path, content: &str) -> JsonValue {
             ("written_bytes", JsonValue::Number(content.len() as f64)),
         ]),
         Err(e) => JsonValue::object(vec![("error", JsonValue::String(format!("Failed to write file: {e}")))]),
+    }
+}
+
+pub fn prepare_mac_edit(
+    allowed_roots: &[PathBuf],
+    args: &JsonValue,
+) -> Result<(PathBuf, String, usize, String), String> {
+    let raw_path = args.get("path").and_then(|v| v.as_str()).unwrap_or("");
+    let old_text = args
+        .get("old_text")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "Missing required argument 'old_text'.".to_string())?;
+    let new_text = args
+        .get("new_text")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "Missing required argument 'new_text'.".to_string())?;
+    let replace_all = args
+        .get("replace_all")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    if old_text.is_empty() {
+        return Err("'old_text' cannot be empty.".into());
+    }
+
+    let (_, target) = resolve_allowed_path(allowed_roots, raw_path, true)?;
+    if !target.is_file() {
+        return Err("Target path is not a file.".into());
+    }
+    let meta = fs::metadata(&target).map_err(|e| format!("Cannot stat file: {e}"))?;
+    if meta.len() as usize > MAX_WRITE_BYTES {
+        return Err(format!(
+            "File exceeds {} KB edit limit.",
+            MAX_WRITE_BYTES / 1024
+        ));
+    }
+    let original = fs::read_to_string(&target)
+        .map_err(|e| format!("Failed to read UTF-8 file for edit: {e}"))?;
+    let match_count = original.matches(old_text).count();
+    if match_count == 0 {
+        return Err("old_text was not found in the file.".into());
+    }
+    if match_count > 1 && !replace_all {
+        return Err(format!(
+            "old_text matched {match_count} times; provide more context or set replace_all=true."
+        ));
+    }
+    let updated = if replace_all {
+        original.replace(old_text, new_text)
+    } else {
+        original.replacen(old_text, new_text, 1)
+    };
+    if updated.len() > MAX_WRITE_BYTES {
+        return Err(format!(
+            "Edited file would exceed {} KB limit.",
+            MAX_WRITE_BYTES / 1024
+        ));
+    }
+    let sig = format!(
+        "mac_edit_file:{}:{}:{}:{}",
+        target.to_string_lossy(),
+        if replace_all { "all" } else { "one" },
+        fnv1a_hex(old_text.as_bytes()),
+        fnv1a_hex(new_text.as_bytes())
+    );
+    Ok((target, updated, if replace_all { match_count } else { 1 }, sig))
+}
+
+fn truncate_utf8_chars(text: &str, max_chars: usize) -> (String, bool) {
+    let mut count = 0usize;
+    for (idx, _) in text.char_indices() {
+        if count == max_chars {
+            return (text[..idx].to_string(), true);
+        }
+        count += 1;
+    }
+    (text.to_string(), false)
+}
+
+pub fn mac_read_document(allowed_roots: &[PathBuf], args: &JsonValue) -> JsonValue {
+    let raw_path = args.get("path").and_then(|v| v.as_str()).unwrap_or("");
+    let max_chars = args
+        .get("max_chars")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(16000)
+        .clamp(500, 48000) as usize;
+    let (_, target) = match resolve_allowed_path(allowed_roots, raw_path, true) {
+        Ok(pair) => pair,
+        Err(e) => return JsonValue::object(vec![("error", JsonValue::String(e))]),
+    };
+    if !target.is_file() {
+        return JsonValue::object(vec![("error", JsonValue::String("Target path is not a file.".into()))]);
+    }
+    let ext = target
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    let (format_name, raw_text) = match ext.as_str() {
+        "docx" | "doc" | "rtf" | "rtfd" | "odt" | "html" | "htm" | "webarchive" | "wordml" => {
+            let mut cmd = Command::new("/usr/bin/textutil");
+            cmd.args(["-convert", "txt", "-stdout"]).arg(&target);
+            match run_command_with_timeout(&mut cmd, None, Duration::from_secs(15)) {
+                Ok(out) if out.status.success() => (
+                    ext.clone(),
+                    String::from_utf8_lossy(&out.stdout).into_owned(),
+                ),
+                Ok(out) => {
+                    let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                    return JsonValue::object(vec![(
+                        "error",
+                        JsonValue::String(if err.is_empty() {
+                            format!("textutil failed to extract '{ext}' document.")
+                        } else {
+                            err
+                        }),
+                    )]);
+                }
+                Err(e) => return JsonValue::object(vec![("error", JsonValue::String(e))]),
+            }
+        }
+        "pdf" => {
+            let mut mdls = Command::new("/usr/bin/mdls");
+            mdls.args(["-raw", "-name", "kMDItemTextContent"]).arg(&target);
+            let extracted = run_command_with_timeout(&mut mdls, None, Duration::from_secs(10))
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                .filter(|s| !s.is_empty() && s != "(null)");
+            if let Some(txt) = extracted {
+                ("pdf".to_string(), txt)
+            } else {
+                let mut tu = Command::new("/usr/bin/textutil");
+                tu.args(["-convert", "txt", "-stdout"]).arg(&target);
+                let fallback = run_command_with_timeout(&mut tu, None, Duration::from_secs(15))
+                    .ok()
+                    .filter(|o| o.status.success())
+                    .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                    .filter(|s| !s.is_empty());
+                if let Some(txt) = fallback {
+                    ("pdf".to_string(), txt)
+                } else {
+                    return JsonValue::object(vec![(
+                        "error",
+                        JsonValue::String("No Spotlight text content indexed for this PDF yet.".into()),
+                    )]);
+                }
+            }
+        }
+        _ => {
+            let file = match fs::File::open(&target) {
+                Ok(f) => f,
+                Err(e) => return JsonValue::object(vec![("error", JsonValue::String(format!("Failed to open file: {e}")))]),
+            };
+            let mut buf = Vec::with_capacity(MAX_WRITE_BYTES.min(8192));
+            if let Err(e) = file.take(MAX_WRITE_BYTES as u64).read_to_end(&mut buf) {
+                return JsonValue::object(vec![("error", JsonValue::String(format!("Failed to read file: {e}")))]);
+            }
+            match String::from_utf8(buf) {
+                Ok(s) => (if ext.is_empty() { "text".into() } else { ext }, s),
+                Err(_) => return JsonValue::object(vec![("error", JsonValue::String("Unsupported binary document format.".into()))]),
+            }
+        }
+    };
+
+    let (content, truncated) = truncate_utf8_chars(&raw_text, max_chars);
+    JsonValue::object(vec![
+        ("ok", JsonValue::Bool(true)),
+        ("path", JsonValue::String(target.to_string_lossy().into_owned())),
+        ("format", JsonValue::String(format_name)),
+        ("content", JsonValue::String(content)),
+        ("truncated", JsonValue::Bool(truncated)),
+    ])
+}
+
+pub fn mac_spotlight_search(allowed_roots: &[PathBuf], args: &JsonValue) -> JsonValue {
+    let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("").trim();
+    if query.is_empty() {
+        return JsonValue::object(vec![("error", JsonValue::String("Missing required argument 'query'.".into()))]);
+    }
+    let max_results = args
+        .get("max_results")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(25)
+        .clamp(1, 50) as usize;
+    let raw_path = args.get("path").and_then(|v| v.as_str()).unwrap_or("").trim();
+
+    let search_roots: Vec<(PathBuf, PathBuf)> = if raw_path.is_empty() {
+        if allowed_roots.is_empty() {
+            return JsonValue::object(vec![(
+                "error",
+                JsonValue::String("No Mac folders shared yet. Add a folder in vzrmcp → Tools → Mac Workspace.".into()),
+            )]);
+        }
+        canonical_roots(allowed_roots)
+            .into_iter()
+            .map(|r| (r.clone(), r))
+            .collect()
+    } else {
+        match resolve_allowed_path(allowed_roots, raw_path, true) {
+            Ok(pair) => vec![pair],
+            Err(e) => return JsonValue::object(vec![("error", JsonValue::String(e))]),
+        }
+    };
+
+    let mut results = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for (root, start) in search_roots {
+        if results.len() >= max_results {
+            break;
+        }
+        let mut cmd = Command::new("/usr/bin/mdfind");
+        cmd.arg("-onlyin").arg(&start).arg(query);
+        let Ok(out) = run_command_with_timeout(&mut cmd, None, Duration::from_secs(10)) else {
+            continue;
+        };
+        if !out.status.success() {
+            continue;
+        }
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            if results.len() >= max_results {
+                break;
+            }
+            let p = Path::new(line.trim());
+            let Ok(canon) = fs::canonicalize(p) else { continue };
+            if !canon.starts_with(&root) {
+                continue;
+            }
+            if !seen.insert(canon.clone()) {
+                continue;
+            }
+            let Ok(meta) = fs::metadata(&canon) else { continue };
+            let is_dir = meta.is_dir();
+            results.push(JsonValue::object(vec![
+                (
+                    "name",
+                    JsonValue::String(canon.file_name().unwrap_or_default().to_string_lossy().into_owned()),
+                ),
+                ("path", JsonValue::String(canon.to_string_lossy().into_owned())),
+                ("is_dir", JsonValue::Bool(is_dir)),
+                ("size_bytes", JsonValue::Number(if is_dir { 0.0 } else { meta.len() as f64 })),
+            ]));
+        }
+    }
+
+    let count = results.len();
+    JsonValue::object(vec![
+        ("ok", JsonValue::Bool(true)),
+        ("query", JsonValue::String(query.into())),
+        ("count", JsonValue::Number(count as f64)),
+        ("results", JsonValue::Array(results)),
+    ])
+}
+
+pub fn mac_system_info() -> JsonValue {
+    let run_str = |prog: &str, args: &[&str], timeout_s: u64| -> String {
+        let mut cmd = Command::new(prog);
+        cmd.args(args);
+        run_command_with_timeout(&mut cmd, None, Duration::from_secs(timeout_s))
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .unwrap_or_default()
+    };
+
+    let product = run_str("/usr/bin/sw_vers", &["-productName"], 5);
+    let version = run_str("/usr/bin/sw_vers", &["-productVersion"], 5);
+    let build = run_str("/usr/bin/sw_vers", &["-buildVersion"], 5);
+    let battery = run_str("/usr/bin/pmset", &["-g", "batt"], 5);
+    let disk = run_str("/bin/df", &["-h", "/"], 5);
+    let uptime = run_str("/usr/bin/uptime", &[], 5);
+    let frontmost = run_str(
+        "/usr/bin/osascript",
+        &[
+            "-e",
+            "tell application \"System Events\" to get name of first application process whose frontmost is true",
+        ],
+        5,
+    );
+
+    let disk_summary = disk.lines().nth(1).unwrap_or("").trim().to_string();
+    let battery_summary = battery
+        .lines()
+        .nth(1)
+        .or_else(|| battery.lines().next())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+
+    JsonValue::object(vec![
+        ("ok", JsonValue::Bool(true)),
+        ("os_name", JsonValue::String(if product.is_empty() { "macOS".into() } else { product })),
+        ("os_version", JsonValue::String(version)),
+        ("os_build", JsonValue::String(build)),
+        ("frontmost_app", JsonValue::String(frontmost)),
+        ("battery", JsonValue::String(battery_summary)),
+        ("disk_root", JsonValue::String(disk_summary)),
+        ("uptime", JsonValue::String(uptime)),
+    ])
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OpenTarget {
+    Url(String),
+    Path(PathBuf),
+}
+
+pub fn prepare_mac_open(
+    allowed_roots: &[PathBuf],
+    args: &JsonValue,
+) -> Result<(OpenTarget, bool, String), String> {
+    let raw = args
+        .get("target")
+        .or_else(|| args.get("url"))
+        .or_else(|| args.get("path"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    if raw.is_empty() {
+        return Err("Missing required argument 'target' (shared path or http/https URL).".into());
+    }
+    if raw.chars().any(|c| c.is_control()) {
+        return Err("Target contains invalid control characters.".into());
+    }
+    let reveal = args.get("reveal").and_then(|v| v.as_bool()).unwrap_or(false);
+
+    let lower = raw.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        if reveal {
+            return Err("'reveal' is only supported for shared Mac files.".into());
+        }
+        let parsed = crate::web_tools::parse_http_url(raw)?;
+        let sig = format!("mac_open:url:{}", fnv1a_hex(parsed.canonical.as_bytes()));
+        return Ok((OpenTarget::Url(parsed.canonical), false, sig));
+    }
+    if raw.contains("://") {
+        return Err("Only http://, https:// URLs or shared Mac Workspace file paths are allowed.".into());
+    }
+    let (_, resolved) = resolve_allowed_path(allowed_roots, raw, true)?;
+    let sig = format!(
+        "mac_open:path:{}:{}",
+        if reveal { "reveal" } else { "open" },
+        fnv1a_hex(resolved.to_string_lossy().as_bytes())
+    );
+    Ok((OpenTarget::Path(resolved), reveal, sig))
+}
+
+pub fn exec_mac_open(target: &OpenTarget, reveal: bool) -> JsonValue {
+    let mut cmd = Command::new("/usr/bin/open");
+    match target {
+        OpenTarget::Url(url) => {
+            cmd.arg(url);
+        }
+        OpenTarget::Path(path) => {
+            if reveal {
+                cmd.arg("-R");
+            }
+            cmd.arg(path);
+        }
+    }
+    match run_command_with_timeout(&mut cmd, None, Duration::from_secs(10)) {
+        Ok(out) if out.status.success() => JsonValue::object(vec![
+            ("ok", JsonValue::Bool(true)),
+            (
+                "target",
+                JsonValue::String(match target {
+                    OpenTarget::Url(u) => u.clone(),
+                    OpenTarget::Path(p) => p.to_string_lossy().into_owned(),
+                }),
+            ),
+            ("reveal", JsonValue::Bool(reveal)),
+        ]),
+        Ok(out) => {
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            JsonValue::object(vec![(
+                "error",
+                JsonValue::String(if err.is_empty() { "Failed to open target.".into() } else { err }),
+            )])
+        }
+        Err(e) => JsonValue::object(vec![("error", JsonValue::String(e))]),
     }
 }
 
@@ -569,25 +1027,14 @@ pub fn mac_shortcuts_list() -> JsonValue {
 
 pub fn mac_shortcut_run_exec(name: &str, input: Option<&str>) -> JsonValue {
     let mut cmd = Command::new("/usr/bin/shortcuts");
-    cmd.arg("run")
-        .arg(name)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    if input.is_some() {
-        cmd.stdin(Stdio::piped());
-    } else {
-        cmd.stdin(Stdio::null());
-    }
-    let mut child = match cmd.spawn() {
-        Ok(c) => c,
-        Err(e) => return JsonValue::object(vec![("error", JsonValue::String(format!("shortcuts run failed: {e}")))]),
-    };
-    if let (Some(data), Some(mut stdin)) = (input, child.stdin.take()) {
-        let _ = stdin.write_all(data.as_bytes());
-    }
-    let output = match child.wait_with_output() {
+    cmd.arg("run").arg(name);
+    let output = match run_command_with_timeout(
+        &mut cmd,
+        input.map(|s| s.as_bytes()),
+        Duration::from_secs(30),
+    ) {
         Ok(o) => o,
-        Err(e) => return JsonValue::object(vec![("error", JsonValue::String(format!("shortcuts wait failed: {e}")))]),
+        Err(e) => return JsonValue::object(vec![("error", JsonValue::String(format!("shortcuts run failed: {e}")))]),
     };
     let raw_out = String::from_utf8_lossy(&output.stdout);
     let truncated = raw_out.len() > MAX_SHORTCUT_OUTPUT_BYTES;
@@ -697,6 +1144,34 @@ mod tests {
         );
         assert_eq!(search.get("count").and_then(|v| v.as_u64()), Some(1));
 
+        // Edit file prepares exact replacement and rejects ambiguous/missing text.
+        let edit_req = JsonValue::object(vec![
+            ("path", JsonValue::String("shared/note.txt".into())),
+            ("old_text", JsonValue::String("local mcp".into())),
+            ("new_text", JsonValue::String("vzrmcp hub".into())),
+        ]);
+        let (target, updated, count, sig) = prepare_mac_edit(&roots, &edit_req).unwrap();
+        assert_eq!(count, 1);
+        assert_eq!(updated, "hello vzrmcp hub");
+        assert!(sig.starts_with("mac_edit_file:"));
+        assert_eq!(commit_mac_write(&target, &updated).get("ok").and_then(|v| v.as_bool()), Some(true));
+        assert_eq!(fs::read_to_string(&target).unwrap(), "hello vzrmcp hub");
+
+        // mac_open rejects disallowed schemes and outside paths.
+        assert!(prepare_mac_open(&roots, &JsonValue::object(vec![("target", JsonValue::String("file:///etc/passwd".into()))])).is_err());
+        assert!(prepare_mac_open(&roots, &JsonValue::object(vec![("target", JsonValue::String("javascript:alert(1)".into()))])).is_err());
+        assert!(prepare_mac_open(&roots, &JsonValue::object(vec![("target", JsonValue::String("https://example.com".into()))])).is_ok());
+        assert!(prepare_mac_open(&roots, &JsonValue::object(vec![("target", JsonValue::String("shared/note.txt".into()))])).is_ok());
+
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn timeout_helper_kills_stalled_command() {
+        let mut cmd = Command::new("/bin/sleep");
+        cmd.arg("5");
+        let res = run_command_with_timeout(&mut cmd, None, Duration::from_millis(120));
+        assert!(res.is_err());
+        assert!(res.unwrap_err().contains("timed out"));
     }
 }

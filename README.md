@@ -12,27 +12,31 @@
 > **Building an iOS AI agent app?** Embed **[`apple/LocalMCPKit`](apple/LocalMCPKit/README.md)** (zero dependencies, 100% App-Store-safe).
 > **Shipping macOS builds?** See **[Developer ID & Notarization Guide](docs/DISTRIBUTION.md)**.
 
-## Universal Tool Packs (`v1.0.0`)
+## Universal Tool Packs (`v1.1.0`)
 
-On-device iOS models (3B–8B) have tight context windows. Toggle packs individually in **vzrmcp → Tools** (persisted in `~/Library/Application Support/vzrmcp/config.json`) to expose only what each agent needs:
+On-device iOS models (3B–8B) have tight context windows. Toggle packs individually in **vzrmcp → Tools** (persisted in `~/Library/Application Support/vzrmcp/config.json`) to expose only what each agent needs. The 4 core packs default **ON**; the 4 opt-in packs default **OFF**:
 
-| Pack | Tools | Safety & Notes |
-| :--- | :--- | :--- |
-| **Web Research** | `web_search`, `web_fetch` | SSRF-protected (public IPs only, DNS-pinned every hop), HTML → compact Markdown |
-| **Mac Workspace** | `mac_list_files`, `mac_read_file`, `mac_search_files`, `mac_write_file`, `mac_clipboard_read`, `mac_clipboard_write`, `mac_run_shortcut`, `mac_notify` | Strictly confined to user-shared folders (canonical symlink guard); writes & Shortcuts require Policy Firewall approval |
-| **Linux Sandbox & Browser** | `vm_*`, `browser_*`, `vm_task` | Apple `container` arm64 micro-VM with Python 3.12 & headless Chromium |
-| **Phone Control** | `phone_*` | iPhone Mirroring, CoreDevice & Simulator automation behind the 4-tier Policy Firewall |
+| Pack | Tools | Default | Safety & Notes |
+| :--- | :--- | :---: | :--- |
+| **Web Research** | `web_search`, `web_fetch`, `web_rss_fetch` | ON | SSRF-protected (public IPs only, DNS-pinned every hop), HTML → Markdown with links, RSS/Atom |
+| **Mac Workspace** | `mac_list_files`, `mac_read_file`, `mac_read_document`, `mac_search_files`, `mac_spotlight_search`, `mac_write_file`, `mac_edit_file`, `mac_clipboard_read`, `mac_clipboard_write`, `mac_run_shortcut`, `mac_notify`, `mac_system_info`, `mac_open` | ON | Strictly confined to user-shared folders (canonical symlink guard); writes/edits, Shortcuts, and open require Policy Firewall approval |
+| **Linux Sandbox & Browser** | `vm_*`, `browser_*`, `vm_task` | ON | Apple `container` arm64 micro-VM with Python 3.12, workspace edit/delete, headless Chromium & `browser_elements` |
+| **Phone Control** | `phone_*` | ON | iPhone Mirroring, CoreDevice & Simulator automation behind the 4-tier Policy Firewall |
+| **Shared Memory** | `memory_save`, `memory_search`, `memory_list`, `memory_delete` | OFF | Persistent cross-agent store (`0o600` JSON) shared between iOS and desktop agents |
+| **Developer & Git** | `git_status`, `git_diff`, `git_log`, `git_commit`, `mac_run_command` | OFF | Scoped to shared folders; commits (Medium) and shell commands (High) require approval |
+| **Apple PIM** | `mac_calendar_*`, `mac_reminders_*`, `mac_notes_*` | OFF | Calendar, Reminders, and Apple Notes via JXA (`argv`-safe); all writes require approval |
+| **Mac Media & Screen** | `mac_screen_read`, `mac_media_control` | OFF | Vision OCR with local PII redaction; Music/Spotify & system volume control |
 
-**Zero-config discovery**: When Wi-Fi LAN access is on, `vzrmcp` advertises `_mcp._tcp` over Bonjour with TXT metadata (`path=/mcp`, `version=1.0.0`, `packs=...`) and exposes unauthenticated capability metadata at `GET /api/v1/discovery`.
+**Zero-config discovery & auto-updates**: When Wi-Fi LAN access is on, `vzrmcp` advertises `_mcp._tcp` over Bonjour with TXT metadata (`path=/mcp`, `version=1.1.0`, `packs=...`) and exposes unauthenticated capability metadata at `GET /api/v1/discovery`. The macOS app includes **Sparkle 2** automatic updates signed with EdDSA via [`docs/appcast.xml`](https://mesutcydev.github.io/vzrmcp/appcast.xml).
 
-## Downloads (`v1.0.0`)
+## Downloads (`v1.1.0`)
 
 | Download | Platform | What's Inside |
 | :--- | :--- | :--- |
-| **[`vzrmcp-v1.0.0-arm64.dmg`](https://github.com/Mesutcydev/vzrmcp/releases/download/v1.0.0/vzrmcp-v1.0.0-arm64.dmg)** | **macOS 15+ (Apple Silicon)** | **Apple Notarized & Stapled** installer DMG (Developer ID signed, Hardened Runtime, zero Gatekeeper warnings) — drag `vzrmcp.app` to Applications |
-| **[`vzrmcp-v1.0.0-arm64.zip`](https://github.com/Mesutcydev/vzrmcp/releases/download/v1.0.0/vzrmcp-v1.0.0-arm64.zip)** | macOS 15+ (Apple Silicon) | Notarized & stapled `vzrmcp.app` archive |
+| **[`vzrmcp-v1.1.0-arm64.dmg`](https://github.com/Mesutcydev/vzrmcp/releases/download/v1.1.0/vzrmcp-v1.1.0-arm64.dmg)** | **macOS 15+ (Apple Silicon)** | **Apple Notarized & Stapled** installer DMG (Developer ID signed, Hardened Runtime, Sparkle 2 auto-updates) — drag `vzrmcp.app` to Applications |
+| **[`vzrmcp-v1.1.0-arm64.zip`](https://github.com/Mesutcydev/vzrmcp/releases/download/v1.1.0/vzrmcp-v1.1.0-arm64.zip)** | macOS 15+ (Apple Silicon) | Notarized & stapled `vzrmcp.app` archive (also used by Sparkle `appcast.xml`) |
 | **[`LocalMCPKit-v1.0.0-handoff.zip`](https://github.com/Mesutcydev/vzrmcp/releases/download/v1.0.0/LocalMCPKit-v1.0.0-handoff.zip)** | **iOS 18+ / macOS 15+ (Swift 6)** | Standalone **App-Store-safe** `LocalMCPKit` SwiftPM package + `HANDOFF.md` developer integration guide (Bonjour `_mcp._tcp`, pairing parser, Streamable HTTP MCP client, SwiftUI picker) |
-| **[`SHA256SUMS.txt`](https://github.com/Mesutcydev/vzrmcp/releases/download/v1.0.0/SHA256SUMS.txt)** | All | SHA-256 verification checksums |
+| **[`SHA256SUMS.txt`](https://github.com/Mesutcydev/vzrmcp/releases/download/v1.1.0/SHA256SUMS.txt)** | All | SHA-256 verification checksums |
 
 
 ![vzrmcp macOS app](docs/screenshots/v1-tools-dark.jpg)

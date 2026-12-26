@@ -503,6 +503,7 @@ fn handle_connection(
             | ("POST", "/api/v1/pairing/decide")
             | ("GET", "/api/v1/clients")
             | ("POST", "/api/v1/clients/create")
+            | ("POST", "/api/v1/clients/packs")
             | ("POST", "/api/v1/clients/revoke")
             | ("POST", "/api/v1/clients/revoke_all")
     );
@@ -551,7 +552,7 @@ fn handle_connection(
             &JsonValue::object(vec![
                 ("ok", JsonValue::Bool(true)),
                 ("name", JsonValue::String("vzrmcp".into())),
-                ("version", JsonValue::String("1.0.0".into())),
+                ("version", JsonValue::String("1.1.0".into())),
                 ("protocol", JsonValue::String("MCP Streamable HTTP (2025-11-25 / 2025-06-18)".into())),
                 ("usage", JsonValue::String("Send POST JSON-RPC 2.0 requests here from any MCP client or LocalMCPKit on iOS.".into())),
             ]),
@@ -650,6 +651,16 @@ fn handle_connection(
         ("GET", "/api/v1/clients") => write_json_cors(&mut stream, "200 OK", &ctrl.list_clients_json(), None, co),
         ("POST", "/api/v1/clients/create") => match json::parse(&body_str) {
             Ok(args) => write_json_cors(&mut stream, "200 OK", &ctrl.create_manual_client(&args), None, co),
+            Err(e) => write_json_cors(
+                &mut stream,
+                "400 Bad Request",
+                &JsonValue::object(vec![("error", JsonValue::String(e.to_string()))]),
+                None,
+                co,
+            ),
+        },
+        ("POST", "/api/v1/clients/packs") => match json::parse(&body_str) {
+            Ok(args) => write_json_cors(&mut stream, "200 OK", &ctrl.update_client_packs(&args), None, co),
             Err(e) => write_json_cors(
                 &mut stream,
                 "400 Bad Request",

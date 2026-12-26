@@ -482,7 +482,7 @@ final class BonjourAdvertiser: NSObject, NetServiceDelegate {
     private static func makeTXTRecord(packs: [String]) -> Data {
         let dict: [String: Data] = [
             "path": Data("/mcp".utf8),
-            "version": Data("1.0.0".utf8),
+            "version": Data("1.1.0".utf8),
             "app": Data("vzrmcp".utf8),
             "proto": Data("streamable-http".utf8),
             "packs": Data(packs.joined(separator: ",").utf8),

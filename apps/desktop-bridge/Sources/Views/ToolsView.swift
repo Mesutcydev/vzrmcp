@@ -38,7 +38,7 @@ struct ToolsView: View {
 
                     HStack(alignment: .bottom, spacing: VZ.Space.xl) {
                         lcdMetric(label: "EXPOSED TOOLS", value: String(toolPacks.totalEnabledTools))
-                        lcdMetric(label: "ACTIVE PACKS", value: "\(String(enabledPackCount))/\(String(max(toolPacks.packs.count, 4)))")
+                        lcdMetric(label: "ACTIVE PACKS", value: "\(String(enabledPackCount))/\(String(max(toolPacks.packs.count, 8)))")
                         lcdMetric(label: "CONTEXT EST.", value: formattedTokenEstimate(toolPacks.estimatedTokens))
 
                         Spacer(minLength: VZ.Space.md)
@@ -136,7 +136,7 @@ struct ToolsView: View {
                     DotRule(color: VZ.Palette.hairline)
                     HStack(spacing: VZ.Space.xs) {
                         DotLED(color: VZ.Palette.beacon, lit: true, size: 5)
-                        Text("File writes and Apple Shortcuts always pause in Approvals under the Policy Firewall.")
+                        Text("File writes/edits, shell commands, Git commits, Shortcuts, and Apple PIM writes always pause in Approvals under the Policy Firewall.")
                             .font(VZ.Font.caption)
                             .foregroundStyle(VZ.Palette.inkTertiary)
                     }

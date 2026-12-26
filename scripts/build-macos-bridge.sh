@@ -4,8 +4,11 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT_APP="$HOME/Desktop/vzrmcp.app"
 SIGN_IDENTITY="${SIGN_IDENTITY:--}"
-APP_VERSION="1.0.0"
-APP_BUILD="12"
+APP_VERSION="${APP_VERSION:-1.1.0}"
+APP_BUILD="${APP_BUILD:-13}"
+SPARKLE_DIR="${SPARKLE_DIR:-$ROOT/.sparkle}"
+SPARKLE_ACCOUNT="${SPARKLE_ACCOUNT:-vzrmcp}"
+SU_FEED_URL="${SU_FEED_URL:-https://mesutcydev.github.io/vzrmcp/appcast.xml}"
 
 for arg in "$@"; do
   case "$arg" in
@@ -28,6 +31,22 @@ if [[ "$SIGN_IDENTITY" == "auto" ]]; then
     exit 1
   fi
   echo "Using valid Developer ID SHA-1: $SIGN_IDENTITY"
+fi
+
+if [[ ! -d "$SPARKLE_DIR/Sparkle.framework" ]]; then
+  echo "ERROR: Sparkle.framework not found at $SPARKLE_DIR/Sparkle.framework." >&2
+  echo "Download it with: mkdir -p .sparkle && gh release download --repo sparkle-project/Sparkle --pattern 'Sparkle-2.*.tar.xz' --dir .sparkle && tar -xJf .sparkle/Sparkle-2.*.tar.xz -C .sparkle" >&2
+  exit 1
+fi
+
+SPARKLE_PUBLIC_KEY="${SPARKLE_PUBLIC_KEY:-}"
+if [[ -z "$SPARKLE_PUBLIC_KEY" && -x "$SPARKLE_DIR/bin/generate_keys" ]]; then
+  SPARKLE_PUBLIC_KEY="$("$SPARKLE_DIR/bin/generate_keys" --account "$SPARKLE_ACCOUNT" -p 2>/dev/null || true)"
+fi
+if [[ "$SIGN_IDENTITY" != "-" && -z "$SPARKLE_PUBLIC_KEY" ]]; then
+  echo "ERROR: No Sparkle EdDSA public key found for account '$SPARKLE_ACCOUNT'." >&2
+  echo "Run: $SPARKLE_DIR/bin/generate_keys --account $SPARKLE_ACCOUNT" >&2
+  exit 1
 fi
 
 cd "$ROOT"
@@ -143,18 +162,20 @@ iconutil -c icns "$ICON_TMP/AppIcon.iconset" -o "$ICON_TMP/AppIcon.icns"
 
 echo "=== 4/4 Assembling & signing $OUT_APP ==="
 rm -rf "$OUT_APP"
-mkdir -p "$OUT_APP/Contents/MacOS" "$OUT_APP/Contents/Resources"
+mkdir -p "$OUT_APP/Contents/MacOS" "$OUT_APP/Contents/Resources" "$OUT_APP/Contents/Frameworks"
 cp target/release/phoned "$OUT_APP/Contents/MacOS/phoned"
 chmod +x "$OUT_APP/Contents/MacOS/phoned"
 cp apple/PhoneUseKit/.build/release/continuity-adapter "$OUT_APP/Contents/MacOS/continuity-adapter"
 chmod +x "$OUT_APP/Contents/MacOS/continuity-adapter"
 cp "$ICON_TMP/AppIcon.icns" "$OUT_APP/Contents/Resources/AppIcon.icns"
+ditto "$SPARKLE_DIR/Sparkle.framework" "$OUT_APP/Contents/Frameworks/Sparkle.framework"
 
 SWIFT_SOURCES=(
   apps/desktop-bridge/Sources/Design/Tokens.swift
   apps/desktop-bridge/Sources/Design/DotPrimitives.swift
   apps/desktop-bridge/Sources/Design/Components.swift
   apps/desktop-bridge/Sources/Models.swift
+  apps/desktop-bridge/Sources/AppUpdater.swift
   apps/desktop-bridge/Sources/Services.swift
   apps/desktop-bridge/Sources/Stores.swift
   apps/desktop-bridge/Sources/Views/ToolsView.swift
@@ -172,9 +193,12 @@ SWIFT_SOURCES=(
 
 swiftc -O -parse-as-library \
   -target arm64-apple-macos15.0 \
+  -F "$SPARKLE_DIR" \
   -framework AppKit -framework SwiftUI -framework Foundation \
   -framework CoreImage -framework ImageIO \
   -framework ServiceManagement -framework UserNotifications \
+  -framework Sparkle \
+  -Xlinker -rpath -Xlinker @executable_path/../Frameworks \
   "${SWIFT_SOURCES[@]}" \
   -o "$OUT_APP/Contents/MacOS/VzrmcpBridge"
 
@@ -209,14 +233,40 @@ cat > "$OUT_APP/Contents/Info.plist" <<PLIST
   <string>vzrmcp uses Screen Recording only when you opt in to live iPhone Mirroring capture.</string>
   <key>NSAppleEventsUsageDescription</key>
   <string>vzrmcp uses Apple Events only for user-approved Mac notifications and automation actions.</string>
+  <key>SUFeedURL</key>
+  <string>${SU_FEED_URL}</string>
+  <key>SUEnableAutomaticChecks</key>
+  <true/>
+  <key>SUScheduledCheckInterval</key>
+  <integer>86400</integer>
 </dict>
 </plist>
 PLIST
+
+if [[ -n "$SPARKLE_PUBLIC_KEY" ]]; then
+  /usr/libexec/PlistBuddy -c "Add :SUPublicEDKey string $SPARKLE_PUBLIC_KEY" "$OUT_APP/Contents/Info.plist"
+fi
 
 ENTITLEMENTS="$ROOT/apps/desktop-bridge/Entitlements.plist"
 if [[ "$SIGN_IDENTITY" == "-" ]]; then
   codesign --force --deep --sign - "$OUT_APP"
 else
+  # Sign Sparkle nested binaries inside-out with Hardened Runtime + secure timestamp first.
+  SPARKLE_FW="$OUT_APP/Contents/Frameworks/Sparkle.framework"
+  if [[ -d "$SPARKLE_FW/Versions/B/XPCServices/Installer.xpc" ]]; then
+    codesign --force --options runtime --timestamp --preserve-metadata=entitlements --sign "$SIGN_IDENTITY" "$SPARKLE_FW/Versions/B/XPCServices/Installer.xpc"
+  fi
+  if [[ -d "$SPARKLE_FW/Versions/B/XPCServices/Downloader.xpc" ]]; then
+    codesign --force --options runtime --timestamp --preserve-metadata=entitlements --sign "$SIGN_IDENTITY" "$SPARKLE_FW/Versions/B/XPCServices/Downloader.xpc"
+  fi
+  if [[ -d "$SPARKLE_FW/Versions/B/Updater.app" ]]; then
+    codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$SPARKLE_FW/Versions/B/Updater.app"
+  fi
+  if [[ -f "$SPARKLE_FW/Versions/B/Autoupdate" ]]; then
+    codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$SPARKLE_FW/Versions/B/Autoupdate"
+  fi
+  codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$SPARKLE_FW"
+
   # Sign inner helper binaries individually first with Hardened Runtime + secure timestamp.
   codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$OUT_APP/Contents/MacOS/phoned"
   codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$OUT_APP/Contents/MacOS/continuity-adapter"

@@ -64,9 +64,13 @@ use phonecore::policy::{PolicyConfig, PolicyFirewall, PolicyVerdict};
 use phonecore::schema::{ActionCommand, ActionTarget, HardwareButton, RiskTier, ScreenSnapshot, UiElement, VezirEnvelope};
 use phonecore::transport::{DeviceDescriptor, DeviceTransport, FrameSlot};
 
+use crate::dev_tools;
 use crate::linux_vm::LinuxVmHost;
 use crate::mac_tools;
+use crate::media_tools;
+use crate::memory_tools;
 use crate::packs::{default_config_path, HubConfig, ToolPackId};
+use crate::pim_tools;
 use crate::pairing::{AuthOutcome, LegacyClaimOutcome, PairingManager, DEFAULT_SESSION_TTL_SECS};
 use crate::web_tools;
 
@@ -137,6 +141,8 @@ pub struct DaemonController {
     frame_slot: FrameSlot,
     recipes_path: PathBuf,
     recipes_lock: Mutex<()>,
+    memory_path: PathBuf,
+    memory_lock: Mutex<()>,
     config_path: PathBuf,
     hub_config: Mutex<HubConfig>,
     pairing: Mutex<PairingManager>,
@@ -264,6 +270,7 @@ impl DaemonController {
         Self::build(
             initial.unwrap_or(ActiveTransportKind::VirtualDemo),
             default_recipes_path(),
+            memory_tools::default_memory_path(),
             default_config_path(),
             PairingManager::default_clients_path(),
         )
@@ -274,11 +281,13 @@ impl DaemonController {
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or("vzrmcp");
+        let memory_path = recipes_path.with_file_name(format!("{stem}.memory.json"));
         let config_path = recipes_path.with_file_name(format!("{stem}.config.json"));
         let clients_path = recipes_path.with_file_name(format!("{stem}.clients.json"));
         let ctrl = Self::build(
             initial.unwrap_or(ActiveTransportKind::VirtualDemo),
             recipes_path,
+            memory_path,
             config_path,
             clients_path,
         );
@@ -291,6 +300,7 @@ impl DaemonController {
     fn build(
         chosen: ActiveTransportKind,
         recipes_path: PathBuf,
+        memory_path: PathBuf,
         config_path: PathBuf,
         clients_path: PathBuf,
     ) -> Self {
@@ -310,6 +320,8 @@ impl DaemonController {
             frame_slot: FrameSlot::new(),
             recipes_path,
             recipes_lock: Mutex::new(()),
+            memory_path,
+            memory_lock: Mutex::new(()),
             config_path,
             hub_config: Mutex::new(hub_config),
             pairing: Mutex::new(pairing),
@@ -406,6 +418,14 @@ impl DaemonController {
 
     pub fn vm_write_file(&self, args: &JsonValue) -> JsonValue {
         self.vm.write_file(args)
+    }
+
+    pub fn vm_edit_file(&self, args: &JsonValue) -> JsonValue {
+        self.vm.edit_file(args)
+    }
+
+    pub fn vm_delete_file(&self, args: &JsonValue) -> JsonValue {
+        self.vm.delete_file(args)
     }
 
     pub fn vm_list_files(&self, args: &JsonValue) -> JsonValue {
@@ -1085,6 +1105,37 @@ impl DaemonController {
         }
     }
 
+    pub fn update_client_packs(&self, args: &JsonValue) -> JsonValue {
+        let client_id = args.get("client_id").and_then(|v| v.as_str()).unwrap_or("");
+        let requested_packs: Vec<String> = args
+            .get("allowed_packs")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let default_packs: Vec<String> = lock_unpoison(&self.hub_config)
+            .enabled_pack_ids()
+            .into_iter()
+            .map(|s| s.to_string())
+            .collect();
+        match lock_unpoison(&self.pairing).update_client_packs(client_id, &requested_packs, &default_packs) {
+            Ok(client) => {
+                self.events.publish("pairing");
+                JsonValue::object(vec![
+                    ("ok", JsonValue::Bool(true)),
+                    ("client", client.to_json()),
+                ])
+            }
+            Err(e) => JsonValue::object(vec![
+                ("ok", JsonValue::Bool(false)),
+                ("error", JsonValue::String(e)),
+            ]),
+        }
+    }
+
     pub fn revoke_client(&self, args: &JsonValue) -> JsonValue {
         let client_id = args.get("client_id").and_then(|v| v.as_str()).unwrap_or("");
         match lock_unpoison(&self.pairing).revoke_client(client_id) {
@@ -1138,7 +1189,7 @@ impl DaemonController {
             .unwrap_or(0);
         JsonValue::object(vec![
             ("name", JsonValue::String("vzrmcp".into())),
-            ("version", JsonValue::String("1.0.0".into())),
+            ("version", JsonValue::String("1.1.0".into())),
             ("mcp_path", JsonValue::String("/mcp".into())),
             (
                 "protocol_versions",
@@ -1280,6 +1331,283 @@ impl DaemonController {
         match verdict {
             PolicyVerdict::Allow { .. } => {
                 let mut res = mac_tools::commit_mac_write(&target, &content);
+                if res.get("error").is_none() {
+                    if let JsonValue::Object(ref mut map) = res {
+                        map.insert("executed".into(), JsonValue::Bool(true));
+                        map.insert("verdict".into(), verdict.to_json());
+                    }
+                }
+                res
+            }
+            PolicyVerdict::RequireApproval { .. } => {
+                self.events.publish("approvals");
+                JsonValue::object(vec![
+                    ("executed", JsonValue::Bool(false)),
+                    ("verdict", verdict.to_json()),
+                ])
+            }
+            PolicyVerdict::Deny { .. } => JsonValue::object(vec![
+                ("executed", JsonValue::Bool(false)),
+                ("verdict", verdict.to_json()),
+            ]),
+        }
+    }
+
+    fn run_mac_edit(&self, args: &JsonValue) -> JsonValue {
+        let roots = lock_unpoison(&self.hub_config).allowed_folders.clone();
+        let (target, updated, replacements, sig) = match mac_tools::prepare_mac_edit(&roots, args) {
+            Ok(v) => v,
+            Err(e) => return JsonValue::object(vec![("error", JsonValue::String(e))]),
+        };
+        let ticket = args.get("approval_ticket_id").and_then(|v| v.as_str());
+        let verdict = lock_unpoison(&self.firewall).evaluate_host_action(
+            "mac_edit_file",
+            &sig,
+            RiskTier::MediumRiskAction,
+            format!("Edit Mac file {} ({replacements} replacement(s))", target.display()),
+            ticket,
+        );
+        match verdict {
+            PolicyVerdict::Allow { .. } => {
+                let mut res = mac_tools::commit_mac_write(&target, &updated);
+                if res.get("error").is_none() {
+                    if let JsonValue::Object(ref mut map) = res {
+                        map.insert("executed".into(), JsonValue::Bool(true));
+                        map.insert("replacements".into(), JsonValue::Number(replacements as f64));
+                        map.insert("verdict".into(), verdict.to_json());
+                    }
+                }
+                res
+            }
+            PolicyVerdict::RequireApproval { .. } => {
+                self.events.publish("approvals");
+                JsonValue::object(vec![
+                    ("executed", JsonValue::Bool(false)),
+                    ("verdict", verdict.to_json()),
+                ])
+            }
+            PolicyVerdict::Deny { .. } => JsonValue::object(vec![
+                ("executed", JsonValue::Bool(false)),
+                ("verdict", verdict.to_json()),
+            ]),
+        }
+    }
+
+    fn run_git_commit(&self, args: &JsonValue) -> JsonValue {
+        let roots = lock_unpoison(&self.hub_config).allowed_folders.clone();
+        let (dir, message, files, stage_all, sig) = match dev_tools::prepare_git_commit(&roots, args) {
+            Ok(v) => v,
+            Err(e) => return JsonValue::object(vec![("error", JsonValue::String(e))]),
+        };
+        let scope = if stage_all {
+            "all changes".to_string()
+        } else if !files.is_empty() {
+            files.join(", ")
+        } else {
+            "staged changes".to_string()
+        };
+        let ticket = args.get("approval_ticket_id").and_then(|v| v.as_str());
+        let verdict = lock_unpoison(&self.firewall).evaluate_host_action(
+            "git_commit",
+            &sig,
+            RiskTier::MediumRiskAction,
+            format!("Commit {scope} in {}: {}", dir.display(), message),
+            ticket,
+        );
+        match verdict {
+            PolicyVerdict::Allow { .. } => {
+                let mut res = dev_tools::exec_git_commit(&dir, &message, &files, stage_all);
+                if res.get("error").is_none() {
+                    if let JsonValue::Object(ref mut map) = res {
+                        map.insert("executed".into(), JsonValue::Bool(true));
+                        map.insert("verdict".into(), verdict.to_json());
+                    }
+                }
+                res
+            }
+            PolicyVerdict::RequireApproval { .. } => {
+                self.events.publish("approvals");
+                JsonValue::object(vec![
+                    ("executed", JsonValue::Bool(false)),
+                    ("verdict", verdict.to_json()),
+                ])
+            }
+            PolicyVerdict::Deny { .. } => JsonValue::object(vec![
+                ("executed", JsonValue::Bool(false)),
+                ("verdict", verdict.to_json()),
+            ]),
+        }
+    }
+
+    fn eval_host_gated(
+        &self,
+        action_kind: &str,
+        sig: &str,
+        risk: RiskTier,
+        reason: String,
+        ticket: Option<&str>,
+        exec: impl FnOnce() -> JsonValue,
+    ) -> JsonValue {
+        let verdict = lock_unpoison(&self.firewall).evaluate_host_action(
+            action_kind,
+            sig,
+            risk,
+            reason,
+            ticket,
+        );
+        match verdict {
+            PolicyVerdict::Allow { .. } => {
+                let mut res = exec();
+                if res.get("error").is_none() {
+                    if let JsonValue::Object(ref mut map) = res {
+                        map.insert("executed".into(), JsonValue::Bool(true));
+                        map.insert("verdict".into(), verdict.to_json());
+                    }
+                }
+                res
+            }
+            PolicyVerdict::RequireApproval { .. } => {
+                self.events.publish("approvals");
+                JsonValue::object(vec![
+                    ("executed", JsonValue::Bool(false)),
+                    ("verdict", verdict.to_json()),
+                ])
+            }
+            PolicyVerdict::Deny { .. } => JsonValue::object(vec![
+                ("executed", JsonValue::Bool(false)),
+                ("verdict", verdict.to_json()),
+            ]),
+        }
+    }
+
+    fn run_calendar_create(&self, args: &JsonValue) -> JsonValue {
+        let spec = match pim_tools::prepare_calendar_create(args) {
+            Ok(s) => s,
+            Err(e) => return JsonValue::object(vec![("error", JsonValue::String(e))]),
+        };
+        let ticket = args.get("approval_ticket_id").and_then(|v| v.as_str());
+        self.eval_host_gated(
+            "mac_calendar_create",
+            &spec.signature,
+            RiskTier::MediumRiskAction,
+            format!("Create calendar event '{}' at {}", spec.title, spec.start_iso),
+            ticket,
+            || pim_tools::exec_calendar_create(&spec),
+        )
+    }
+
+    fn run_reminder_create(&self, args: &JsonValue) -> JsonValue {
+        let spec = match pim_tools::prepare_reminder_create(args) {
+            Ok(s) => s,
+            Err(e) => return JsonValue::object(vec![("error", JsonValue::String(e))]),
+        };
+        let ticket = args.get("approval_ticket_id").and_then(|v| v.as_str());
+        self.eval_host_gated(
+            "mac_reminders_create",
+            &spec.signature,
+            RiskTier::MediumRiskAction,
+            format!("Create reminder '{}'", spec.title),
+            ticket,
+            || pim_tools::exec_reminder_create(&spec),
+        )
+    }
+
+    fn run_reminder_complete(&self, args: &JsonValue) -> JsonValue {
+        let (title, list, sig) = match pim_tools::prepare_reminder_complete(args) {
+            Ok(v) => v,
+            Err(e) => return JsonValue::object(vec![("error", JsonValue::String(e))]),
+        };
+        let ticket = args.get("approval_ticket_id").and_then(|v| v.as_str());
+        self.eval_host_gated(
+            "mac_reminders_complete",
+            &sig,
+            RiskTier::MediumRiskAction,
+            format!("Complete reminder '{title}'"),
+            ticket,
+            || pim_tools::exec_reminder_complete(&title, &list),
+        )
+    }
+
+    fn run_note_create(&self, args: &JsonValue) -> JsonValue {
+        let (title, body, folder, sig) = match pim_tools::prepare_note_create(args) {
+            Ok(v) => v,
+            Err(e) => return JsonValue::object(vec![("error", JsonValue::String(e))]),
+        };
+        let ticket = args.get("approval_ticket_id").and_then(|v| v.as_str());
+        self.eval_host_gated(
+            "mac_notes_create",
+            &sig,
+            RiskTier::MediumRiskAction,
+            format!("Create Apple Note '{title}'"),
+            ticket,
+            || pim_tools::exec_note_create(&title, &body, &folder),
+        )
+    }
+
+    fn run_mac_command(&self, args: &JsonValue) -> JsonValue {
+        let roots = lock_unpoison(&self.hub_config).allowed_folders.clone();
+        let (dir, command, timeout_s, sig) = match dev_tools::prepare_mac_run_command(&roots, args) {
+            Ok(v) => v,
+            Err(e) => return JsonValue::object(vec![("error", JsonValue::String(e))]),
+        };
+        let ticket = args.get("approval_ticket_id").and_then(|v| v.as_str());
+        let verdict = lock_unpoison(&self.firewall).evaluate_host_action(
+            "mac_run_command",
+            &sig,
+            RiskTier::HighRiskAction,
+            format!("Run shell command in {}: {}", dir.display(), command),
+            ticket,
+        );
+        match verdict {
+            PolicyVerdict::Allow { .. } => {
+                let mut res = dev_tools::exec_mac_run_command(&dir, &command, timeout_s);
+                if let JsonValue::Object(ref mut map) = res {
+                    map.insert("executed".into(), JsonValue::Bool(true));
+                    map.insert("verdict".into(), verdict.to_json());
+                }
+                res
+            }
+            PolicyVerdict::RequireApproval { .. } => {
+                self.events.publish("approvals");
+                JsonValue::object(vec![
+                    ("executed", JsonValue::Bool(false)),
+                    ("verdict", verdict.to_json()),
+                ])
+            }
+            PolicyVerdict::Deny { .. } => JsonValue::object(vec![
+                ("executed", JsonValue::Bool(false)),
+                ("verdict", verdict.to_json()),
+            ]),
+        }
+    }
+
+    fn run_mac_open(&self, args: &JsonValue) -> JsonValue {
+        let roots = lock_unpoison(&self.hub_config).allowed_folders.clone();
+        let (target, reveal, sig) = match mac_tools::prepare_mac_open(&roots, args) {
+            Ok(v) => v,
+            Err(e) => return JsonValue::object(vec![("error", JsonValue::String(e))]),
+        };
+        let desc = match &target {
+            mac_tools::OpenTarget::Url(u) => format!("Open URL on Mac: {u}"),
+            mac_tools::OpenTarget::Path(p) => {
+                if reveal {
+                    format!("Reveal Mac file in Finder: {}", p.display())
+                } else {
+                    format!("Open Mac file: {}", p.display())
+                }
+            }
+        };
+        let ticket = args.get("approval_ticket_id").and_then(|v| v.as_str());
+        let verdict = lock_unpoison(&self.firewall).evaluate_host_action(
+            "mac_open",
+            &sig,
+            RiskTier::MediumRiskAction,
+            desc,
+            ticket,
+        );
+        match verdict {
+            PolicyVerdict::Allow { .. } => {
+                let mut res = mac_tools::exec_mac_open(&target, reveal);
                 if res.get("error").is_none() {
                     if let JsonValue::Object(ref mut map) = res {
                         map.insert("executed".into(), JsonValue::Bool(true));
@@ -1456,6 +1784,7 @@ impl DaemonController {
         match name {
             "web_search" => web_tools::web_search(args),
             "web_fetch" => web_tools::web_fetch(args),
+            "web_rss_fetch" => web_tools::web_rss_fetch(args),
             "mac_list_files" => {
                 let roots = lock_unpoison(&self.hub_config).allowed_folders.clone();
                 mac_tools::mac_list_files(&roots, args)
@@ -1464,15 +1793,66 @@ impl DaemonController {
                 let roots = lock_unpoison(&self.hub_config).allowed_folders.clone();
                 mac_tools::mac_read_file(&roots, args)
             }
+            "mac_read_document" => {
+                let roots = lock_unpoison(&self.hub_config).allowed_folders.clone();
+                mac_tools::mac_read_document(&roots, args)
+            }
             "mac_search_files" => {
                 let roots = lock_unpoison(&self.hub_config).allowed_folders.clone();
                 mac_tools::mac_search_files(&roots, args)
             }
+            "mac_spotlight_search" => {
+                let roots = lock_unpoison(&self.hub_config).allowed_folders.clone();
+                mac_tools::mac_spotlight_search(&roots, args)
+            }
             "mac_write_file" => self.run_mac_write(args),
+            "mac_edit_file" => self.run_mac_edit(args),
             "mac_clipboard_read" => mac_tools::mac_clipboard_read(),
             "mac_clipboard_write" => mac_tools::mac_clipboard_write(args),
             "mac_run_shortcut" => self.run_mac_shortcut(args),
             "mac_notify" => mac_tools::mac_notify(args),
+            "mac_system_info" => mac_tools::mac_system_info(),
+            "mac_open" => self.run_mac_open(args),
+            "memory_save" => {
+                let _g = lock_unpoison(&self.memory_lock);
+                memory_tools::memory_save(&self.memory_path, args)
+            }
+            "memory_search" => {
+                let _g = lock_unpoison(&self.memory_lock);
+                memory_tools::memory_search(&self.memory_path, args)
+            }
+            "memory_list" => {
+                let _g = lock_unpoison(&self.memory_lock);
+                memory_tools::memory_list(&self.memory_path, args)
+            }
+            "memory_delete" => {
+                let _g = lock_unpoison(&self.memory_lock);
+                memory_tools::memory_delete(&self.memory_path, args)
+            }
+            "git_status" => {
+                let roots = lock_unpoison(&self.hub_config).allowed_folders.clone();
+                dev_tools::git_status(&roots, args)
+            }
+            "git_diff" => {
+                let roots = lock_unpoison(&self.hub_config).allowed_folders.clone();
+                dev_tools::git_diff(&roots, args)
+            }
+            "git_log" => {
+                let roots = lock_unpoison(&self.hub_config).allowed_folders.clone();
+                dev_tools::git_log(&roots, args)
+            }
+            "git_commit" => self.run_git_commit(args),
+            "mac_run_command" => self.run_mac_command(args),
+            "mac_calendar_list" => pim_tools::mac_calendar_list(args),
+            "mac_calendar_create" => self.run_calendar_create(args),
+            "mac_reminders_list" => pim_tools::mac_reminders_list(args),
+            "mac_reminders_create" => self.run_reminder_create(args),
+            "mac_reminders_complete" => self.run_reminder_complete(args),
+            "mac_notes_search" => pim_tools::mac_notes_search(args),
+            "mac_notes_read" => pim_tools::mac_notes_read(args),
+            "mac_notes_create" => self.run_note_create(args),
+            "mac_screen_read" => media_tools::mac_screen_read(args),
+            "mac_media_control" => media_tools::mac_media_control(args),
             "phone_list_devices" => self.devices_json(),
             "phone_select_transport" => {
                 if let Some(device) = args
@@ -1521,12 +1901,16 @@ impl DaemonController {
             "vm_exec" => self.vm_exec(args),
             "vm_read_file" => self.vm_read_file(args),
             "vm_write_file" => self.vm_write_file(args),
+            "vm_edit_file" => self.vm_edit_file(args),
+            "vm_delete_file" => self.vm_delete_file(args),
             "vm_list_files" => self.vm_list_files(args),
             "browser_open" => self.vm_browser("open", args),
             "browser_read" => self.vm_browser("read", args),
+            "browser_elements" => self.vm_browser("elements", args),
             "browser_click" => self.vm_browser("click", args),
             "browser_type" => self.vm_browser("type", args),
             "browser_scroll" => self.vm_browser("scroll", args),
+            "browser_back" => self.vm_browser("back", args),
             "browser_eval" => self.vm_browser("eval", args),
             "vm_task" => self.run_vm_task(args),
             _ => JsonValue::object(vec![(
@@ -1565,12 +1949,16 @@ impl DaemonController {
                 "exec" => self.vm_exec(step),
                 "read_file" => self.vm_read_file(step),
                 "write_file" => self.vm_write_file(step),
+                "edit_file" => self.vm_edit_file(step),
+                "delete_file" => self.vm_delete_file(step),
                 "list_files" => self.vm_list_files(step),
                 "browser_open" => self.vm_browser("open", step),
                 "browser_read" => self.vm_browser("read", step),
+                "browser_elements" => self.vm_browser("elements", step),
                 "browser_click" => self.vm_browser("click", step),
                 "browser_type" => self.vm_browser("type", step),
                 "browser_scroll" => self.vm_browser("scroll", step),
+                "browser_back" => self.vm_browser("back", step),
                 "browser_eval" => self.vm_browser("eval", step),
                 "wait" => {
                     let ms = step.get("duration_ms").and_then(|v| v.as_u64()).unwrap_or(500).min(30_000);
@@ -2803,6 +3191,27 @@ pub fn mcp_tool_definitions() -> JsonValue {
                 vec!["path", "content"],
             ),
             tool(
+                "vm_edit_file",
+                "Replace exact text inside a UTF-8 file in the Linux VM's /workspace without rewriting the whole file.",
+                false,
+                false,
+                vec![
+                    ("path", prop("string", "Path relative to /workspace")),
+                    ("old_text", prop("string", "Exact existing text to replace")),
+                    ("new_text", prop("string", "Replacement text")),
+                    ("replace_all", prop("boolean", "Replace all occurrences (default false; requires unique match when false)")),
+                ],
+                vec!["path", "old_text", "new_text"],
+            ),
+            tool(
+                "vm_delete_file",
+                "Delete a single file or empty directory inside the Linux VM's /workspace (never recursive).",
+                false,
+                true,
+                vec![("path", prop("string", "Path relative to /workspace to delete"))],
+                vec!["path"],
+            ),
+            tool(
                 "vm_list_files",
                 "List files and folders in the Linux VM's /workspace (or a folder inside it). Paths are relative to /workspace; hidden .vzrmcp helper files are omitted.",
                 true,
@@ -2822,6 +3231,22 @@ pub fn mcp_tool_definitions() -> JsonValue {
                 "browser_read",
                 "Read the current page in the Linux VM's browser: url, title and visible text (first 6,000 characters). Read-only.",
                 true,
+                false,
+                vec![],
+                vec![],
+            ),
+            tool(
+                "browser_elements",
+                "List visible interactive links, buttons, and inputs in the Linux VM's browser with stable selectors so small models can click/type reliably.",
+                true,
+                false,
+                vec![("limit", prop("integer", "Maximum elements to return (default 40, max 80)"))],
+                vec![],
+            ),
+            tool(
+                "browser_back",
+                "Navigate back to the previous page in the Linux VM's browser history.",
+                false,
                 false,
                 vec![],
                 vec![],
@@ -2931,6 +3356,19 @@ pub fn mcp_tool_definitions() -> JsonValue {
                     ("url", prop("string", "Public http or https URL")),
                     ("max_chars", prop("integer", "Maximum characters returned (default 8000, max 24000)")),
                     ("timeout_s", prop("integer", "Request timeout seconds (default 15, max 25)")),
+                    ("include_links", prop("boolean", "Preserve http/https links as Markdown [text](url) (default true)")),
+                ],
+                vec!["url"],
+            ),
+            tool(
+                "web_rss_fetch",
+                "Fetch and parse a public RSS 2.0 or Atom feed (SSRF-protected) into compact title/link/published/summary items.",
+                true,
+                false,
+                vec![
+                    ("url", prop("string", "Public RSS or Atom feed URL")),
+                    ("max_items", prop("integer", "Maximum items to return (default 10, max 25)")),
+                    ("timeout_s", prop("integer", "Request timeout seconds (default 15, max 25)")),
                 ],
                 vec!["url"],
             ),
@@ -2958,6 +3396,17 @@ pub fn mcp_tool_definitions() -> JsonValue {
                 vec!["path"],
             ),
             tool(
+                "mac_read_document",
+                "Extract plain text from .docx, .doc, .rtf, .odt, .html, or Spotlight-indexed .pdf documents inside shared Mac Workspace folders.",
+                true,
+                false,
+                vec![
+                    ("path", prop("string", "Relative shared path or absolute path inside a shared folder")),
+                    ("max_chars", prop("integer", "Maximum characters returned (default 16000, max 48000)")),
+                ],
+                vec!["path"],
+            ),
+            tool(
                 "mac_search_files",
                 "Search filenames and text content (case-insensitive) inside user-shared Mac Workspace folders.",
                 true,
@@ -2966,6 +3415,18 @@ pub fn mcp_tool_definitions() -> JsonValue {
                     ("query", prop("string", "Case-insensitive search text")),
                     ("path", prop("string", "Optional subfolder inside a shared folder")),
                     ("max_results", prop("integer", "Maximum matches (default 30, max 50)")),
+                ],
+                vec!["query"],
+            ),
+            tool(
+                "mac_spotlight_search",
+                "Fast Spotlight indexed search (mdfind) strictly scoped to user-shared Mac Workspace folders.",
+                true,
+                false,
+                vec![
+                    ("query", prop("string", "Spotlight search query")),
+                    ("path", prop("string", "Optional subfolder inside a shared folder")),
+                    ("max_results", prop("integer", "Maximum matches (default 25, max 50)")),
                 ],
                 vec!["query"],
             ),
@@ -2980,6 +3441,20 @@ pub fn mcp_tool_definitions() -> JsonValue {
                     ("approval_ticket_id", prop("string", "One-time ticket ID approved by the user in vzrmcp")),
                 ],
                 vec!["path", "content"],
+            ),
+            tool(
+                "mac_edit_file",
+                "Apply a targeted find/replace edit to a UTF-8 file inside a shared Mac Workspace folder. Gated by the Policy Firewall (requires human approval ticket).",
+                false,
+                true,
+                vec![
+                    ("path", prop("string", "Target file path inside a shared Mac Workspace folder")),
+                    ("old_text", prop("string", "Exact existing text to replace")),
+                    ("new_text", prop("string", "Replacement text")),
+                    ("replace_all", prop("boolean", "Replace all occurrences (default false)")),
+                    ("approval_ticket_id", prop("string", "One-time ticket ID approved by the user in vzrmcp")),
+                ],
+                vec!["path", "old_text", "new_text"],
             ),
             tool(
                 "mac_clipboard_read",
@@ -3022,6 +3497,255 @@ pub fn mcp_tool_definitions() -> JsonValue {
                 ],
                 vec!["message"],
             ),
+            tool(
+                "mac_system_info",
+                "Read-only Mac status: macOS version/build, frontmost app, battery, root disk space, and uptime.",
+                true,
+                false,
+                vec![],
+                vec![],
+            ),
+            tool(
+                "mac_open",
+                "Open an http/https URL or a shared Mac Workspace file (or reveal it in Finder). Gated by the Policy Firewall.",
+                false,
+                false,
+                vec![
+                    ("target", prop("string", "Public http/https URL or path inside a shared Mac Workspace folder")),
+                    ("reveal", prop("boolean", "Reveal file in Finder instead of opening (files only)")),
+                    ("approval_ticket_id", prop("string", "One-time ticket ID approved by the user in vzrmcp")),
+                ],
+                vec!["target"],
+            ),
+            tool(
+                "memory_save",
+                "Save or update a persistent entry in vzrmcp's shared agent memory store (accessible across paired iOS and desktop agents).",
+                false,
+                false,
+                vec![
+                    ("key", prop("string", "Short unique key/title (1-100 chars)")),
+                    ("content", prop("string", "Memory content (up to 16 KB)")),
+                    ("tags", JsonValue::object(vec![
+                        ("type", JsonValue::String("array".into())),
+                        ("description", JsonValue::String("Optional tags (up to 10)".into())),
+                        ("items", JsonValue::object(vec![("type", JsonValue::String("string".into()))])),
+                    ])),
+                ],
+                vec!["key", "content"],
+            ),
+            tool(
+                "memory_search",
+                "Search shared agent memory by key, content, or tag (case-insensitive Unicode).",
+                true,
+                false,
+                vec![
+                    ("query", prop("string", "Search text")),
+                    ("limit", prop("integer", "Maximum matches (default 20, max 50)")),
+                ],
+                vec!["query"],
+            ),
+            tool(
+                "memory_list",
+                "List entries in shared agent memory with optional tag filter.",
+                true,
+                false,
+                vec![
+                    ("tag", prop("string", "Optional tag filter")),
+                    ("limit", prop("integer", "Maximum entries (default 50, max 200)")),
+                ],
+                vec![],
+            ),
+            tool(
+                "memory_delete",
+                "Delete an entry from shared agent memory by key.",
+                false,
+                true,
+                vec![("key", prop("string", "Key of the memory entry to delete"))],
+                vec!["key"],
+            ),
+            tool(
+                "git_status",
+                "Inspect git branch and working tree status for a repository inside a shared Mac Workspace folder (read-only).",
+                true,
+                false,
+                vec![("path", prop("string", "Shared folder name or absolute path to the git repository"))],
+                vec!["path"],
+            ),
+            tool(
+                "git_diff",
+                "Show git diff (working tree or staged) for a repository inside a shared Mac Workspace folder (read-only).",
+                true,
+                false,
+                vec![
+                    ("path", prop("string", "Shared folder name or absolute path to the git repository")),
+                    ("staged", prop("boolean", "Show staged diff (--staged) instead of unstaged changes")),
+                    ("file", prop("string", "Optional relative file path inside the repository")),
+                    ("max_chars", prop("integer", "Maximum characters returned (default 12000, max 32000)")),
+                ],
+                vec!["path"],
+            ),
+            tool(
+                "git_log",
+                "Show recent git commits for a repository inside a shared Mac Workspace folder (read-only).",
+                true,
+                false,
+                vec![
+                    ("path", prop("string", "Shared folder name or absolute path to the git repository")),
+                    ("limit", prop("integer", "Maximum commits to return (default 10, max 30)")),
+                ],
+                vec!["path"],
+            ),
+            tool(
+                "git_commit",
+                "Stage specified files (or stage_all=true) and create a git commit inside a shared Mac Workspace folder. Gated by the Policy Firewall.",
+                false,
+                false,
+                vec![
+                    ("path", prop("string", "Shared folder name or absolute path to the git repository")),
+                    ("message", prop("string", "Commit message")),
+                    ("files", JsonValue::object(vec![
+                        ("type", JsonValue::String("array".into())),
+                        ("description", JsonValue::String("Optional relative file paths to stage before committing".into())),
+                        ("items", JsonValue::object(vec![("type", JsonValue::String("string".into()))])),
+                    ])),
+                    ("stage_all", prop("boolean", "Stage all changes (git add -A) before committing (default false)")),
+                    ("approval_ticket_id", prop("string", "One-time ticket ID approved by the user in vzrmcp")),
+                ],
+                vec!["path", "message"],
+            ),
+            tool(
+                "mac_run_command",
+                "Run a shell command with cwd locked to a shared Mac Workspace folder (1-60s timeout). High-Risk Policy Firewall gated: always requires explicit human approval ticket.",
+                false,
+                true,
+                vec![
+                    ("path", prop("string", "Shared working directory name or absolute path")),
+                    ("command", prop("string", "Shell command to execute via /bin/sh -lc")),
+                    ("timeout_s", prop("integer", "Timeout seconds (default 20, max 60)")),
+                    ("approval_ticket_id", prop("string", "One-time ticket ID approved by the user in vzrmcp")),
+                ],
+                vec!["path", "command"],
+            ),
+            tool(
+                "mac_calendar_list",
+                "List upcoming events from Apple Calendar (read-only).",
+                true,
+                false,
+                vec![
+                    ("days_ahead", prop("integer", "Days ahead to query (default 7, max 30)")),
+                    ("calendar", prop("string", "Optional calendar name filter")),
+                ],
+                vec![],
+            ),
+            tool(
+                "mac_calendar_create",
+                "Create an event in Apple Calendar. Gated by the Policy Firewall.",
+                false,
+                false,
+                vec![
+                    ("title", prop("string", "Event title")),
+                    ("start_iso", prop("string", "ISO-8601 start date/time (e.g. 2026-12-27T14:00:00Z)")),
+                    ("end_iso", prop("string", "ISO-8601 end date/time")),
+                    ("calendar", prop("string", "Optional calendar name")),
+                    ("notes", prop("string", "Optional event notes")),
+                    ("location", prop("string", "Optional event location")),
+                    ("approval_ticket_id", prop("string", "One-time ticket ID approved by the user in vzrmcp")),
+                ],
+                vec!["title", "start_iso", "end_iso"],
+            ),
+            tool(
+                "mac_reminders_list",
+                "List reminders from Apple Reminders (read-only).",
+                true,
+                false,
+                vec![
+                    ("list", prop("string", "Optional Reminders list name")),
+                    ("include_completed", prop("boolean", "Include completed reminders (default false)")),
+                    ("limit", prop("integer", "Maximum reminders (default 30, max 100)")),
+                ],
+                vec![],
+            ),
+            tool(
+                "mac_reminders_create",
+                "Create a reminder in Apple Reminders. Gated by the Policy Firewall.",
+                false,
+                false,
+                vec![
+                    ("title", prop("string", "Reminder title")),
+                    ("list", prop("string", "Optional Reminders list name")),
+                    ("notes", prop("string", "Optional notes")),
+                    ("due_iso", prop("string", "Optional ISO-8601 due date/time")),
+                    ("approval_ticket_id", prop("string", "One-time ticket ID approved by the user in vzrmcp")),
+                ],
+                vec!["title"],
+            ),
+            tool(
+                "mac_reminders_complete",
+                "Mark an open reminder complete by exact title. Gated by the Policy Firewall.",
+                false,
+                false,
+                vec![
+                    ("title", prop("string", "Exact reminder title")),
+                    ("list", prop("string", "Optional Reminders list name")),
+                    ("approval_ticket_id", prop("string", "One-time ticket ID approved by the user in vzrmcp")),
+                ],
+                vec!["title"],
+            ),
+            tool(
+                "mac_notes_search",
+                "Search Apple Notes titles and plain-text bodies (read-only).",
+                true,
+                false,
+                vec![
+                    ("query", prop("string", "Case-insensitive search text")),
+                    ("limit", prop("integer", "Maximum matches (default 15, max 50)")),
+                ],
+                vec!["query"],
+            ),
+            tool(
+                "mac_notes_read",
+                "Read the plain-text body of an Apple Note by exact title (read-only).",
+                true,
+                false,
+                vec![
+                    ("title", prop("string", "Exact note title")),
+                    ("folder", prop("string", "Optional folder name")),
+                    ("max_chars", prop("integer", "Maximum characters returned (default 12000, max 32000)")),
+                ],
+                vec!["title"],
+            ),
+            tool(
+                "mac_notes_create",
+                "Create a new note in Apple Notes. Gated by the Policy Firewall.",
+                false,
+                false,
+                vec![
+                    ("title", prop("string", "Note title")),
+                    ("body", prop("string", "Plain-text note body")),
+                    ("folder", prop("string", "Optional folder name")),
+                    ("approval_ticket_id", prop("string", "One-time ticket ID approved by the user in vzrmcp")),
+                ],
+                vec!["title", "body"],
+            ),
+            tool(
+                "mac_screen_read",
+                "Capture the Mac screen, extract visible text with Vision OCR, and mask PII/secrets locally.",
+                true,
+                false,
+                vec![("max_chars", prop("integer", "Maximum characters returned (default 8000, max 24000)"))],
+                vec![],
+            ),
+            tool(
+                "mac_media_control",
+                "Check or control Music/Spotify playback (status, play_pause, next, previous) and system output volume (volume_get, volume_set).",
+                false,
+                false,
+                vec![
+                    ("action", prop("string", "Action: status, play_pause, next, previous, volume_get, or volume_set")),
+                    ("volume", prop("integer", "Target output volume 0..100 (required for volume_set)")),
+                ],
+                vec!["action"],
+            ),
         ]),
     )])
 }
@@ -3055,7 +3779,7 @@ pub fn handle_mcp_jsonrpc_scoped(
                     "serverInfo",
                     JsonValue::object(vec![
                         ("name", JsonValue::String("vzrmcp".into())),
-                        ("version", JsonValue::String("1.0.0".into())),
+                        ("version", JsonValue::String("1.1.0".into())),
                     ]),
                 ),
                 (
@@ -3267,6 +3991,28 @@ mod preview_tests {
         assert_eq!(base64_encode(b"f"), "Zg==");
         assert_eq!(base64_encode(b"fo"), "Zm8=");
         assert_eq!(base64_encode(b"foobar"), "Zm9vYmFy");
+    }
+
+    #[test]
+    fn every_mcp_tool_belongs_to_a_pack_and_fails_closed() {
+        let defs = mcp_tool_definitions();
+        let tools = defs.get("tools").and_then(|v| v.as_array()).unwrap();
+        let mut seen = std::collections::BTreeSet::new();
+        for tool in tools {
+            let name = tool.get("name").and_then(|v| v.as_str()).expect("tool name");
+            assert!(seen.insert(name.to_string()), "duplicate tool name: {name}");
+            assert!(tool.get("outputSchema").is_some(), "missing outputSchema for {name}");
+            assert!(
+                ToolPackId::pack_for_tool(name).is_some(),
+                "tool '{name}' is missing from ToolPackId::pack_for_tool"
+            );
+        }
+        assert!(!HubConfig::default().is_tool_enabled("nonexistent_tool"));
+        // New opt-in packs must stay disabled by default to preserve 8K context budgets.
+        let cfg = HubConfig::default();
+        for pack in [ToolPackId::Memory, ToolPackId::DevGit, ToolPackId::ApplePim, ToolPackId::MacMedia] {
+            assert!(!cfg.is_pack_enabled(pack), "opt-in pack {} should default off", pack.as_str());
+        }
     }
 
     #[test]

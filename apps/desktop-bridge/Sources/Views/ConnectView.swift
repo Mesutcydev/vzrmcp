@@ -5,6 +5,7 @@ struct ConnectView: View {
     let controller: BridgeController
 
     @State private var showManualTokenSheet = false
+    @State private var editingClient: PairedClientInfo? = nil
 
     private var pairing: PairingStore { controller.pairing }
 
@@ -229,6 +230,12 @@ struct ConnectView: View {
                                             .foregroundStyle(VZ.Palette.inkSecondary)
                                     }
                                     Spacer()
+                                    Button("Packs…") {
+                                        editingClient = client
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                    .disabled(!controller.isRunning)
                                     Button("Revoke", role: .destructive) {
                                         Task { await controller.revokeClient(id: client.id, name: client.name) }
                                     }
@@ -334,6 +341,11 @@ struct ConnectView: View {
                 showManualTokenSheet = false
             }
         }
+        .sheet(item: $editingClient) { client in
+            EditClientPacksSheet(controller: controller, client: client) {
+                editingClient = nil
+            }
+        }
     }
 
     @ViewBuilder
@@ -422,7 +434,7 @@ private struct ManualTokenSheet: View {
 
     private var availablePackIDs: [String] {
         controller.toolPacks.packs.isEmpty
-            ? ["web", "mac_workspace", "linux_vm", "phone"]
+            ? ["web", "mac_workspace", "linux_vm", "phone", "memory", "dev_git", "apple_pim", "mac_media"]
             : controller.toolPacks.packs.map(\.id)
     }
 
@@ -457,7 +469,16 @@ private struct ManualTokenSheet: View {
                 DotCard("Allowed Tool Packs") {
                     VStack(spacing: 0) {
                         let items: [(id: String, name: String)] = controller.toolPacks.packs.isEmpty
-                            ? [("web", "Web Research"), ("mac_workspace", "Mac Workspace"), ("linux_vm", "Linux Sandbox & Browser"), ("phone", "Phone Control")]
+                            ? [
+                                ("web", "Web Research"),
+                                ("mac_workspace", "Mac Workspace"),
+                                ("linux_vm", "Linux Sandbox & Browser"),
+                                ("phone", "Phone Control"),
+                                ("memory", "Shared Memory"),
+                                ("dev_git", "Developer & Git"),
+                                ("apple_pim", "Apple PIM"),
+                                ("mac_media", "Mac Media & Screen"),
+                            ]
                             : controller.toolPacks.packs.map { ($0.id, $0.name) }
                         ForEach(Array(items.enumerated()), id: \.element.id) { index, pack in
                             if index > 0 {
@@ -506,6 +527,94 @@ private struct ManualTokenSheet: View {
                 let enabled = controller.toolPacks.packs.filter(\.enabled).map(\.id)
                 selectedPacks = Set(enabled.isEmpty ? availablePackIDs : enabled)
             }
+        }
+    }
+}
+
+private struct EditClientPacksSheet: View {
+    let controller: BridgeController
+    let client: PairedClientInfo
+    let onClose: () -> Void
+
+    @State private var selectedPacks: Set<String> = []
+    @State private var isSaving = false
+
+    private var availablePackIDs: [String] {
+        controller.toolPacks.packs.isEmpty
+            ? ["web", "mac_workspace", "linux_vm", "phone", "memory", "dev_git", "apple_pim", "mac_media"]
+            : controller.toolPacks.packs.map(\.id)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: VZ.Space.lg) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Edit Tool Packs")
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(VZ.Palette.ink)
+                Text(verbatim: "\(client.name) · \(client.tokenPrefix)")
+                    .font(VZ.Font.monoSmall)
+                    .foregroundStyle(VZ.Palette.inkSecondary)
+            }
+
+            DotCard("Allowed Tool Packs", subtitle: "\(String(selectedPacks.count)) selected") {
+                VStack(spacing: 0) {
+                    let items: [(id: String, name: String)] = controller.toolPacks.packs.isEmpty
+                        ? [
+                            ("web", "Web Research"),
+                            ("mac_workspace", "Mac Workspace"),
+                            ("linux_vm", "Linux Sandbox & Browser"),
+                            ("phone", "Phone Control"),
+                            ("memory", "Shared Memory"),
+                            ("dev_git", "Developer & Git"),
+                            ("apple_pim", "Apple PIM"),
+                            ("mac_media", "Mac Media & Screen"),
+                        ]
+                        : controller.toolPacks.packs.map { ($0.id, $0.name) }
+                    ForEach(Array(items.enumerated()), id: \.element.id) { index, pack in
+                        if index > 0 {
+                            DotRule(color: VZ.Palette.hairline).padding(.vertical, VZ.Space.xs)
+                        }
+                        Toggle(pack.name, isOn: Binding(
+                            get: { selectedPacks.contains(pack.id) },
+                            set: { on in
+                                if on { selectedPacks.insert(pack.id) }
+                                else { selectedPacks.remove(pack.id) }
+                            }
+                        ))
+                        .toggleStyle(.switch)
+                        .tint(VZ.Palette.beacon)
+                    }
+                }
+            }
+
+            HStack {
+                Spacer()
+                Button("Cancel", action: onClose)
+                    .buttonStyle(.bordered)
+                    .keyboardShortcut(.cancelAction)
+                Button("Save Packs") {
+                    isSaving = true
+                    let ordered = availablePackIDs.filter { selectedPacks.contains($0) }
+                    Task {
+                        let ok = await controller.updateClientPacks(
+                            id: client.id,
+                            name: client.name,
+                            allowedPacks: ordered
+                        )
+                        isSaving = false
+                        if ok { onClose() }
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(isSaving || selectedPacks.isEmpty)
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(VZ.Space.xl)
+        .frame(width: 420)
+        .background(VZ.Palette.ground)
+        .onAppear {
+            selectedPacks = Set(client.allowedPacks)
         }
     }
 }

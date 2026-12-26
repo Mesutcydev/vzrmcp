@@ -10,7 +10,9 @@ struct PairingApprovalSheet: View {
     @State private var selectedPacks: Set<String> = []
 
     private var availablePackIDs: [String] {
-        packs.isEmpty ? ["web", "mac_workspace", "linux_vm", "phone"] : packs.map(\.id)
+        packs.isEmpty
+            ? ["web", "mac_workspace", "linux_vm", "phone", "memory", "dev_git", "apple_pim", "mac_media"]
+            : packs.map(\.id)
     }
 
     var body: some View {
@@ -87,6 +89,10 @@ struct PairingApprovalSheet: View {
                             ("mac_workspace", "Mac Workspace", "Shared folders, clipboard, Shortcuts"),
                             ("linux_vm", "Linux Sandbox & Browser", "Container micro-VM and Chromium"),
                             ("phone", "Phone Control", "Observe and automate iPhone screens"),
+                            ("memory", "Shared Memory", "Persistent cross-agent memory"),
+                            ("dev_git", "Developer & Git", "Git and gated shell commands"),
+                            ("apple_pim", "Apple PIM", "Calendar, Reminders, and Notes"),
+                            ("mac_media", "Mac Media & Screen", "Screen OCR and media control"),
                         ]
                         : packs.map { ($0.id, $0.name, $0.description) }
 

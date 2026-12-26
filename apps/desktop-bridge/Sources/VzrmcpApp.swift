@@ -64,6 +64,7 @@ final class VzrmcpAppDelegate: NSObject, NSApplicationDelegate {
         if args.contains("--autostart") || controller.autoStartOnLaunch {
             controller.start()
         }
+        AppUpdater.shared.start()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -105,6 +106,10 @@ struct VzrmcpApp: App {
         .defaultSize(width: 960, height: 660)
         .windowToolbarStyle(.unified)
         .commands {
+            CommandGroup(after: .appInfo) {
+                CheckForUpdatesButton()
+            }
+
             CommandMenu("Bridge") {
                 Button(appDelegate.controller.isRunning ? "Stop Bridge" : "Start Bridge") {
                     appDelegate.controller.toggleBridge()

@@ -388,7 +388,7 @@ final class BridgeController {
     // MARK: Computed Helpers
 
     var appVersion: String {
-        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.0.0"
+        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.1.0"
     }
 
     var launchAtLogin: Bool {
@@ -1579,6 +1579,28 @@ final class BridgeController {
         activity.record(kind: .system, symbol: "key.fill", title: "Created token for \(client.name)", detail: client.packsSummary)
         await refreshPairing()
         return (client, token)
+    }
+
+    func updateClientPacks(id: String, name: String, allowedPacks: [String]) async -> Bool {
+        guard isRunning else { return false }
+        guard let obj = await postJSON("/api/v1/clients/packs", body: [
+            "client_id": id,
+            "allowed_packs": allowedPacks,
+        ]) else { return false }
+        if let err = obj["error"] as? String {
+            flashToast(err)
+            return false
+        }
+        activity.record(
+            kind: .policy,
+            symbol: "slider.horizontal.3",
+            title: "Updated packs for \(name)",
+            detail: allowedPacks.joined(separator: " · "),
+            outcome: .approved
+        )
+        flashToast("Updated packs for \(name)")
+        await refreshPairing()
+        return true
     }
 
     func revokeClient(id: String, name: String) async {

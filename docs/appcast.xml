@@ -1,0 +1,20 @@
+<?xml version="1.0" standalone="yes"?><!-- sparkle-sign-warning:
+IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
+--><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
+    <channel>
+        <title>vzrmcp</title>
+        <item>
+            <title>1.1.0</title>
+            <pubDate>Sat, 26 Dec 2026 16:26:13 +0300</pubDate>
+            <link>https://mesutcydev.github.io/vzrmcp/</link>
+            <sparkle:version>13</sparkle:version>
+            <sparkle:shortVersionString>1.1.0</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <enclosure url="https://github.com/Mesutcydev/vzrmcp/releases/download/v1.1.0/vzrmcp-v1.1.0-arm64.zip" length="3037708" type="application/octet-stream" sparkle:edSignature="ZaadPp1+nSoSRduEyPpRyZ7z+Off3SnBiHLXwEZBXZaeMemubPf44eXcu2/pv3PQLnObIEyfXMnpP8RzpJexAg=="></enclosure>
+        </item>
+    </channel>
+</rss><!-- sparkle-signatures:
+edSignature: wrXFMmtH5/k2sosKWveZFA41fc882pDqf74MpM5Me6yckoLvDIPN+Y373ylZzbZUXuCx0bKrmQ2mINSQ8sztBg==
+length: 1186
+-->

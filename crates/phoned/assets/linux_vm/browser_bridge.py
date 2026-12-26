@@ -325,6 +325,42 @@ class Browser:
             pass
         return self.state("Pressed " + key)
 
+    def elements(self, body):
+        try:
+            limit = int(body.get("limit", 40))
+        except Exception:
+            limit = 40
+        limit = max(1, min(80, limit))
+        js = """(limit) => {
+            const nodes = Array.from(document.querySelectorAll('a, button, input, textarea, select, [role="button"], [role="link"], [role="textbox"]'));
+            const out = [];
+            for (const el of nodes) {
+                if (out.length >= limit) break;
+                const rect = el.getBoundingClientRect();
+                if (rect.width < 2 || rect.height < 2) continue;
+                const tag = (el.tagName || '').toLowerCase();
+                const role = el.getAttribute('role') || '';
+                const text = (el.innerText || el.value || el.getAttribute('aria-label') || '').trim().replace(/\\s+/g, ' ').slice(0, 80);
+                const placeholder = (el.getAttribute('placeholder') || '').slice(0, 60);
+                const href = tag === 'a' ? (el.getAttribute('href') || '').slice(0, 160) : '';
+                let selector = tag;
+                if (el.id) {
+                    selector = '#' + el.id;
+                } else if (el.getAttribute('name')) {
+                    selector = `${tag}[name="${el.getAttribute('name')}"]`;
+                } else if (el.getAttribute('data-testid')) {
+                    selector = `${tag}[data-testid="${el.getAttribute('data-testid')}"]`;
+                }
+                out.push({ index: out.length + 1, tag, role, text, placeholder, href, selector });
+            }
+            return out;
+        }"""
+        items = self.page.evaluate(js, limit) or []
+        result = self.state("")
+        result["count"] = len(items)
+        result["elements"] = items
+        return result
+
     def screenshot(self, fmt="png", quality=72):
         if fmt in ("jpeg", "jpg"):
             q = max(30, min(95, int(quality)))
@@ -336,6 +372,7 @@ BR = Browser()
 ACTIONS = {
     "open": BR.open,
     "read": BR.read,
+    "elements": BR.elements,
     "click": BR.click,
     "type": BR.type_text,
     "eval": BR.evaluate,
