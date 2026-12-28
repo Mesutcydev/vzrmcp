@@ -99,6 +99,7 @@ struct HistoryEntry {
 enum Activity {
     Idle,
     BuildingImage { log: PathBuf },
+    Starting,
     Failed { message: String },
 }
 
@@ -464,6 +465,11 @@ impl LinuxVmHost {
                 "Building the Linux VM image (Python 3.12 + Chromium) — one time, a few minutes.".to_string(),
                 tail_file(log, 6),
             ),
+            Activity::Starting if !running => (
+                "starting",
+                "The Linux VM is booting; its browser and shell come up in a few seconds.".to_string(),
+                String::new(),
+            ),
             Activity::Failed { message } if !running => ("error", message.clone(), String::new()),
             _ => {
                 if running {
@@ -624,12 +630,22 @@ impl LinuxVmHost {
             attach(&mut status, "message", JsonValue::String("The Linux VM is already running.".into()));
             return status;
         }
-        if matches!(*lock_unpoison(&self.activity), Activity::BuildingImage { .. }) {
-            let mut status = self.status_json();
-            attach(&mut status, "action", JsonValue::String("start".into()));
-            attach(&mut status, "already", JsonValue::Bool(true));
-            attach(&mut status, "message", JsonValue::String("The Linux VM image is still building.".into()));
-            return status;
+        match &*lock_unpoison(&self.activity) {
+            Activity::BuildingImage { .. } => {
+                let mut status = self.status_json();
+                attach(&mut status, "action", JsonValue::String("start".into()));
+                attach(&mut status, "already", JsonValue::Bool(true));
+                attach(&mut status, "message", JsonValue::String("The Linux VM image is still building.".into()));
+                return status;
+            }
+            Activity::Starting => {
+                let mut status = self.status_json();
+                attach(&mut status, "action", JsonValue::String("start".into()));
+                attach(&mut status, "already", JsonValue::Bool(true));
+                attach(&mut status, "message", JsonValue::String("The Linux VM is already starting.".into()));
+                return status;
+            }
+            _ => {}
         }
 
         if let Err(e) = self.prepare_files() {
@@ -656,48 +672,30 @@ impl LinuxVmHost {
             return status;
         }
 
-        *lock_unpoison(&self.activity) = Activity::Idle;
-        match self.launch() {
-            Ok(()) => {
-                self.invalidate_container_caches();
-                self.touch();
-                self.emit_change("vm");
-                let mut status = self.status_json();
-                attach(&mut status, "action", JsonValue::String("start".into()));
-                attach(&mut status, "message", JsonValue::String(
-                    "Linux VM is booting. Poll vm_status until state is running.".into(),
-                ));
-                status
-            }
-            Err(message) => {
-                *lock_unpoison(&self.activity) = Activity::Failed { message: message.clone() };
-                self.invalidate_container_caches();
-                self.emit_change("vm");
-                let mut status = self.status_json();
-                attach(&mut status, "action", JsonValue::String("start".into()));
-                attach(&mut status, "error", JsonValue::String(message));
-                status
-            }
-        }
+        let gen = self.build_generation.fetch_add(1, Ordering::SeqCst) + 1;
+        *lock_unpoison(&self.activity) = Activity::Starting;
+        let host = Arc::clone(self);
+        thread::spawn(move || host.launch_in_background(gen));
+        self.emit_change("vm");
+        let mut status = self.status_json();
+        attach(&mut status, "action", JsonValue::String("start".into()));
+        attach(&mut status, "message", JsonValue::String(
+            "Linux VM is booting. Poll vm_status until state is running.".into(),
+        ));
+        status
     }
 
     pub fn stop(&self) -> JsonValue {
         let _guard = lock_unpoison(&self.lifecycle_lock);
-        // Cancel any in-flight image build so it will not launch after stop().
+        // Cancel any in-flight image build or launch so it will not stay running after stop().
         self.build_generation.fetch_add(1, Ordering::SeqCst);
-        let message: String;
-        if self.container_running_uncached() {
-            if let Ok(bin) = self.container() {
-                let _ = Command::new(&bin)
-                    .args(["stop", CONTAINER_NAME])
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status();
-            }
-            message = "Linux VM stopped. The /workspace files stay on this Mac.".to_string();
+        let was_running = self.container_running_uncached();
+        self.cleanup_container();
+        let message = if was_running {
+            "Linux VM stopped. The /workspace files stay on this Mac.".to_string()
         } else {
-            message = "The Linux VM is not running.".to_string();
-        }
+            "The Linux VM is not running.".to_string()
+        };
         *lock_unpoison(&self.activity) = Activity::Idle;
         *lock_unpoison(&self.screen) = None;
         lock_unpoison(&self.screen_variants).clear();
@@ -719,58 +717,85 @@ impl LinuxVmHost {
         Ok(())
     }
 
+    fn cleanup_container(&self) {
+        if let Ok(bin) = self.container() {
+            let _ = Command::new(&bin)
+                .args(["stop", CONTAINER_NAME])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+            let _ = Command::new(&bin)
+                .args(["delete", "--force", CONTAINER_NAME])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+    }
+
+    fn launch_in_background(self: &Arc<Self>, generation: u64) {
+        if self.build_generation.load(Ordering::SeqCst) != generation {
+            self.invalidate_container_caches();
+            return;
+        }
+        let result = self.launch_with_retry(generation);
+        let _guard = lock_unpoison(&self.lifecycle_lock);
+        if self.build_generation.load(Ordering::SeqCst) != generation {
+            if result.is_ok() {
+                self.cleanup_container();
+            }
+            self.invalidate_container_caches();
+            return;
+        }
+        match result {
+            Ok(()) => {
+                *lock_unpoison(&self.activity) = Activity::Idle;
+                self.invalidate_container_caches();
+                self.touch();
+            }
+            Err(message) => {
+                *lock_unpoison(&self.activity) = Activity::Failed { message };
+                self.invalidate_container_caches();
+            }
+        }
+        self.emit_change("vm");
+    }
+
     fn build_image_then_launch(self: &Arc<Self>, log: &Path, generation: u64) {
         // Prefer a prebuilt OCI image tar (bundled/prefetched) over a network build.
-        if self.load_prebuilt_image(log) {
+        let from_prebuilt = self.load_prebuilt_image(log);
+        if from_prebuilt {
             self.audit_lifecycle("vm.image.load", true, &format!("Loaded prebuilt image from {}", self.image_tar_path().display()));
+        } else if let Err(message) = self.build_image(log) {
+            if self.build_generation.load(Ordering::SeqCst) == generation {
+                *lock_unpoison(&self.activity) = Activity::Failed { message };
+                self.emit_change("vm");
+            }
+            self.invalidate_container_caches();
+            return;
+        }
+        if self.build_generation.load(Ordering::SeqCst) != generation {
+            self.invalidate_container_caches();
+            return;
+        }
+        if !from_prebuilt {
+            // Give Apple container a moment to commit the freshly built snapshot before booting.
+            thread::sleep(Duration::from_millis(1200));
             if self.build_generation.load(Ordering::SeqCst) != generation {
                 self.invalidate_container_caches();
                 return;
             }
+        }
+        {
             let _guard = lock_unpoison(&self.lifecycle_lock);
             if self.build_generation.load(Ordering::SeqCst) != generation {
                 self.invalidate_container_caches();
                 return;
             }
-            match self.launch() {
-                Ok(()) => {
-                    *lock_unpoison(&self.activity) = Activity::Idle;
-                    self.touch();
-                }
-                Err(message) => *lock_unpoison(&self.activity) = Activity::Failed { message },
-            }
+            *lock_unpoison(&self.activity) = Activity::Starting;
             self.invalidate_container_caches();
-            self.emit_change("vm");
-            return;
         }
-        match self.build_image(log) {
-            Ok(()) => {
-                if self.build_generation.load(Ordering::SeqCst) != generation {
-                    self.invalidate_container_caches();
-                    return;
-                }
-                let _guard = lock_unpoison(&self.lifecycle_lock);
-                if self.build_generation.load(Ordering::SeqCst) != generation {
-                    self.invalidate_container_caches();
-                    return;
-                }
-                *lock_unpoison(&self.activity) = Activity::Idle;
-                if let Err(message) = self.launch() {
-                    *lock_unpoison(&self.activity) = Activity::Failed { message };
-                } else {
-                    self.touch();
-                }
-                self.invalidate_container_caches();
-                self.emit_change("vm");
-            }
-            Err(message) => {
-                if self.build_generation.load(Ordering::SeqCst) == generation {
-                    *lock_unpoison(&self.activity) = Activity::Failed { message };
-                    self.emit_change("vm");
-                }
-                self.invalidate_container_caches();
-            }
-        }
+        self.emit_change("vm");
+        self.launch_in_background(generation);
     }
 
     fn build_image(&self, log: &Path) -> Result<(), String> {
@@ -811,14 +836,34 @@ impl LinuxVmHost {
         }
     }
 
+    fn launch_with_retry(&self, generation: u64) -> Result<(), String> {
+        match self.launch() {
+            Ok(()) => Ok(()),
+            Err(first_err) if is_transient_launch_error(&first_err) => {
+                if self.build_generation.load(Ordering::SeqCst) != generation {
+                    return Err(first_err);
+                }
+                thread::sleep(Duration::from_secs(2));
+                if self.build_generation.load(Ordering::SeqCst) != generation {
+                    return Err(first_err);
+                }
+                if let Ok(bin) = self.container() {
+                    let _ = Command::new(&bin)
+                        .args(["delete", "--force", CONTAINER_NAME])
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .status();
+                }
+                self.launch()
+            }
+            Err(err) => Err(err),
+        }
+    }
+
     fn launch(&self) -> Result<(), String> {
         let bin = self.container()?;
-        // Clear a stale container with the same name (stopped containers are removed by --rm).
-        let _ = Command::new(&bin)
-            .args(["stop", CONTAINER_NAME])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+        // Clear any stale or half-bootstrapped container with the same name.
+        self.cleanup_container();
         let mount = format!("type=bind,source={},target={}", self.workspace.display(), WORKSPACE_MOUNT);
         let publish = format!("127.0.0.1:{}:{}", self.bridge_port, self.bridge_port);
         let cpus = self.cpus.to_string();
@@ -826,7 +871,8 @@ impl LinuxVmHost {
         let out = Command::new(&bin)
             .args([
                 "run", "-d", "--rm", "--platform", "linux/arm64", "--name", CONTAINER_NAME, "-c", &cpus,
-                "-m", &mem, "-p", &publish, "--dns", DEFAULT_DNS, "--mount", &mount, IMAGE_TAG,
+                "-m", &mem, "-p", &publish, "--dns", DEFAULT_DNS, "--progress", "none",
+                "--mount", &mount, IMAGE_TAG,
                 "python3", "/workspace/.vzrmcp/browser_bridge.py",
             ])
             .output()
@@ -834,16 +880,10 @@ impl LinuxVmHost {
         if out.status.success() {
             return Ok(());
         }
-        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        let mut message = if stderr.is_empty() { stdout } else { stderr };
-        if message.is_empty() {
-            message = format!("container run exited with {}", out.status.code().unwrap_or(-1));
-        }
-        if message.to_lowercase().contains("kernel") && !message.contains("container system kernel") {
-            message.push_str(" — run: container system kernel set --recommended");
-        }
-        Err(format!("Linux VM failed to start: {}", truncate_chars(&message, 420)))
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let message = extract_container_error(&stderr, &stdout, out.status.code());
+        Err(format!("Linux VM failed to start: {message}"))
     }
 
     // MARK: - History
@@ -1409,7 +1449,7 @@ impl LinuxVmHost {
     }
 
     fn load_prebuilt_image(&self, log: &Path) -> bool {
-        if self.image_present() { return true; }
+        if self.image_present_uncached() { return true; }
         let tar = self.image_tar_path();
         if !tar.is_file() { return false; }
         let Ok(bin) = self.container() else { return false; };
@@ -1420,7 +1460,8 @@ impl LinuxVmHost {
             .stdout(Stdio::null())
             .stderr(err_log.map(Stdio::from).unwrap_or_else(Stdio::null))
             .status();
-        out.map(|s| s.success()).unwrap_or(false) && self.image_present()
+        *lock_unpoison(&self.image_cache) = None;
+        out.map(|s| s.success()).unwrap_or(false) && self.image_present_uncached()
     }
 }
 
@@ -1561,6 +1602,71 @@ fn now_secs() -> f64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs_f64())
         .unwrap_or(0.0)
+}
+
+fn is_spinner_char(c: char) -> bool {
+    matches!(c, '\u{2800}'..='\u{28ff}')
+}
+
+fn is_progress_line(line: &str) -> bool {
+    if !line.starts_with('[') {
+        return false;
+    }
+    let Some(first) = line.split_whitespace().next() else {
+        return false;
+    };
+    first.ends_with(']') && first.contains('/')
+}
+
+fn is_transient_launch_error(message: &str) -> bool {
+    let lower = message.to_lowercase();
+    lower.contains("mount")
+        || lower.contains("bootstrap")
+        || lower.contains("snapshot")
+        || lower.contains("internalerror")
+}
+
+fn extract_container_error(stderr: &str, stdout: &str, exit_code: Option<i32>) -> String {
+    let raw = if !stderr.trim().is_empty() { stderr } else { stdout };
+    let mut cleaned: Vec<String> = Vec::new();
+    for line in raw.lines() {
+        let last_seg = line
+            .split('\r')
+            .rev()
+            .map(|s| s.trim_start_matches(|c: char| is_spinner_char(c) || c.is_whitespace()).trim())
+            .find(|s| !s.is_empty());
+        if let Some(text) = last_seg {
+            if !is_progress_line(text) {
+                cleaned.push(text.to_string());
+            }
+        }
+    }
+    let selected: Vec<&str> = if let Some(idx) = cleaned
+        .iter()
+        .rposition(|l| l.len() >= 6 && l[..6].eq_ignore_ascii_case("error:"))
+    {
+        cleaned[idx..].iter().map(String::as_str).collect()
+    } else {
+        let start = cleaned.len().saturating_sub(4);
+        cleaned[start..].iter().map(String::as_str).collect()
+    };
+    let mut message = selected.join(" — ");
+    if message.is_empty() {
+        message = format!("container run exited with {}", exit_code.unwrap_or(-1));
+    }
+    let lower = message.to_lowercase();
+    if lower.contains("kernel") && !message.contains("container system kernel") {
+        message.push_str(" — run: container system kernel set --recommended");
+    }
+    if (lower.contains("apiserver")
+        || lower.contains("system start")
+        || lower.contains("connection invalid")
+        || lower.contains("not running"))
+        && !message.contains("container system start")
+    {
+        message.push_str(" — run: container system start");
+    }
+    truncate_chars(&message, 420)
 }
 
 fn truncate_chars(text: &str, max: usize) -> String {
@@ -1814,6 +1920,7 @@ mod tests {
                  image) printf '[{{\"configuration\":{{\"name\":\"localhost/{name}:latest\"}}}}]' ;;\n\
                  run) touch '{marker}'; printf '%s\\n' '{name}' ;;\n\
                  stop) rm -f '{marker}' ;;\n\
+                 delete) rm -f '{marker}' ;;\n\
                  exec) printf 'Linux vzrmcp-linux-vm 6.18.0 aarch64 GNU/Linux\\n' ;;\n\
                  build) exit 0 ;;\n\
                  esac\n",
@@ -1873,12 +1980,21 @@ mod tests {
         assert_eq!(before.get("machine").and_then(|m| m.get("state")).and_then(|v| v.as_str()), Some("stopped"));
 
         let started = host.start();
+        assert_eq!(started.get("ok").and_then(|v| v.as_bool()), Some(true));
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            let argv_now = fs::read_to_string(&argv_log).unwrap_or_default();
+            if argv_now.contains("run -d") && host.container_running_uncached() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
         let argv = fs::read_to_string(&argv_log).unwrap();
         assert!(argv.contains("run -d --rm --platform linux/arm64 --name vzrmcp-linux-vm"), "argv: {argv}");
         assert!(argv.contains("127.0.0.1:9392:9392"), "bridge must be loopback-only: {argv}");
         assert!(argv.contains("--dns 1.1.1.1"), "argv: {argv}");
+        assert!(argv.contains("--progress none"), "argv: {argv}");
         assert!(argv.contains("python3 /workspace/.vzrmcp/browser_bridge.py"), "argv: {argv}");
-        assert_eq!(started.get("ok").and_then(|v| v.as_bool()), Some(true));
         assert!(vm_dir.join("workspace/.vzrmcp/browser_bridge.py").exists());
         assert!(vm_dir.join("Dockerfile").exists());
 
@@ -1996,6 +2112,119 @@ mod tests {
         let list = host.list_files(&json::parse(r#"{"path":""}"#).unwrap());
         let entries = list.get("entries").and_then(|v| v.as_array()).unwrap();
         assert!(entries.is_empty(), "symlinks must not be listed: {entries:?}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn extract_container_error_strips_progress_and_keeps_real_error() {
+        let stderr = "\
+\u{280b} [0/6] [0s]\r\u{2819} [1/6] Fetching image [0s]\r[2/6] Unpacking image [0s]\n\
+[3/6] Fetching kernel [0s]\n\
+[4/6] Fetching init image [0s]\n\
+[5/6] Unpacking init image [0s]\n\
+\u{280b} [6/6] Starting container [0s]\r\u{2819} [6/6] Starting container [8s]\n\
+Error: internalError: \"failed to bootstrap container vzrmcp-linux-vm\" (cause: \"mount\")\n";
+        let msg = extract_container_error(stderr, "", Some(1));
+        assert!(msg.contains("failed to bootstrap"), "got: {msg}");
+        assert!(!msg.contains("[0/6]"), "progress leaked into error: {msg}");
+        assert!(!msg.contains("[6/6] Starting container"), "progress leaked into error: {msg}");
+    }
+
+    #[test]
+    fn load_prebuilt_image_invalidates_stale_cache() {
+        let dir = temp_dir("prebuilt-cache");
+        let vm_dir = dir.join("vm");
+        fs::create_dir_all(&vm_dir).unwrap();
+        let tar = vm_dir.join(PREBUILT_IMAGE_TAR);
+        fs::write(&tar, b"fake-oci-tar").unwrap();
+        let loaded_marker = dir.join("image-loaded.marker");
+        let argv_log = dir.join("container-argv.log");
+        let script = dir.join("container");
+        fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\n\
+                 echo \"$@\" >> '{log}'\n\
+                 case \"$1\" in\n\
+                 list) printf '[]' ;;\n\
+                 image)\n\
+                   if [ \"$2\" = \"load\" ]; then touch '{loaded}'; exit 0; fi\n\
+                   if [ -f '{loaded}' ]; then printf '[{{\"configuration\":{{\"name\":\"{image}\"}}}}]'; else printf '[]'; fi\n\
+                   ;;\n\
+                 esac\n",
+                log = argv_log.display(),
+                loaded = loaded_marker.display(),
+                image = IMAGE_TAG,
+            ),
+        )
+        .unwrap();
+        let mut perms = fs::metadata(&script).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&script, perms).unwrap();
+
+        let host = LinuxVmHost::with_options(vm_dir.clone(), 9395, Some(script));
+        // Populate stale `false` cache entry.
+        assert!(!host.image_present_uncached());
+        let log = vm_dir.join("image-build.log");
+        assert!(host.load_prebuilt_image(&log), "expected load_prebuilt_image to refresh stale cache");
+        let argv = fs::read_to_string(&argv_log).unwrap();
+        assert!(argv.contains("image load --input"), "argv: {argv}");
+        assert!(!argv.contains("build"), "must not fall back to build: {argv}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn launch_retries_once_on_transient_mount_error() {
+        let dir = temp_dir("retry-mount");
+        let vm_dir = dir.join("vm");
+        let marker = dir.join("started.marker");
+        let run_count = dir.join("run.count");
+        let argv_log = dir.join("container-argv.log");
+        let script = dir.join("container");
+        fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\n\
+                 echo \"$@\" >> '{log}'\n\
+                 case \"$1\" in\n\
+                 list) if [ -f '{marker}' ]; then printf '[{{\"id\":\"{name}\",\"configuration\":{{\"id\":\"{name}\"}}}}]'; else printf '[]'; fi ;;\n\
+                 image) printf '[{{\"configuration\":{{\"name\":\"{image}\"}}}}]' ;;\n\
+                 stop|delete) rm -f '{marker}' ;;\n\
+                 run)\n\
+                   if [ ! -f '{count}' ]; then\n\
+                     echo 1 > '{count}'\n\
+                     echo 'Error: internalError: \"mount\"' >&2\n\
+                     exit 1\n\
+                   fi\n\
+                   echo 2 > '{count}'\n\
+                   touch '{marker}'\n\
+                   printf '%s\\n' '{name}'\n\
+                   ;;\n\
+                 esac\n",
+                log = argv_log.display(),
+                marker = marker.display(),
+                count = run_count.display(),
+                name = CONTAINER_NAME,
+                image = IMAGE_TAG,
+            ),
+        )
+        .unwrap();
+        let mut perms = fs::metadata(&script).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&script, perms).unwrap();
+
+        let host = Arc::new(LinuxVmHost::with_options(vm_dir, 9396, Some(script)));
+        let started = host.start();
+        assert_eq!(started.get("ok").and_then(|v| v.as_bool()), Some(true));
+        let deadline = Instant::now() + Duration::from_secs(6);
+        while Instant::now() < deadline {
+            if host.container_running_uncached() && matches!(*lock_unpoison(&host.activity), Activity::Idle) {
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert!(host.container_running_uncached(), "expected container running after retry");
+        assert_eq!(fs::read_to_string(&run_count).unwrap().trim(), "2", "expected exactly 2 run attempts");
         let _ = fs::remove_dir_all(&dir);
     }
 }

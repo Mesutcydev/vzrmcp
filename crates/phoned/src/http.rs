@@ -552,7 +552,7 @@ fn handle_connection(
             &JsonValue::object(vec![
                 ("ok", JsonValue::Bool(true)),
                 ("name", JsonValue::String("vzrmcp".into())),
-                ("version", JsonValue::String("1.1.0".into())),
+                ("version", JsonValue::String("1.1.1".into())),
                 ("protocol", JsonValue::String("MCP Streamable HTTP (2025-11-25 / 2025-06-18)".into())),
                 ("usage", JsonValue::String("Send POST JSON-RPC 2.0 requests here from any MCP client or LocalMCPKit on iOS.".into())),
             ]),

@@ -84,6 +84,8 @@ struct OverviewVMView: View {
                         Text(vm.detail)
                             .font(VZ.Font.secondary)
                             .foregroundStyle(vm.state == "error" ? VZ.Palette.beacon : VZ.Palette.inkSecondary)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     VZKeyValue(key: "System", value: vm.os)
                     VZKeyValue(key: "Resources", value: "\(String(vm.cpus)) CPUs · \(vmStore.memoryLabel) RAM")
@@ -250,6 +252,15 @@ private struct VMBrowserViewport: View {
                     )
                 } description: {
                     Text(placeholderCopy(for: vm))
+                        .lineLimit(3)
+                        .frame(maxWidth: 420)
+                } actions: {
+                    if vm.state == "error" && vmStore.containerAvailable {
+                        Button("Retry", systemImage: "arrow.clockwise") {
+                            Task { await controller.startLinuxVM() }
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
                 }
             }
         }
@@ -269,7 +280,9 @@ private struct VMBrowserViewport: View {
         case "running": return "Chromium is starting up and rendering the first screenshot…"
         case "building_image": return "Building Python 3.12 + Chromium image once (a few minutes)…"
         case "starting": return "Booting the Apple container micro-VM…"
-        case "error": return vm.detail.isEmpty ? "The Linux VM reported an error." : vm.detail
+        case "error":
+            let cleaned = vm.detail.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+            return cleaned.isEmpty ? "The Linux VM reported an error." : cleaned
         default: return "Start the Linux VM to display its live browser preview here."
         }
     }

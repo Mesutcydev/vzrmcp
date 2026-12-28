@@ -1189,7 +1189,7 @@ impl DaemonController {
             .unwrap_or(0);
         JsonValue::object(vec![
             ("name", JsonValue::String("vzrmcp".into())),
-            ("version", JsonValue::String("1.1.0".into())),
+            ("version", JsonValue::String("1.1.1".into())),
             ("mcp_path", JsonValue::String("/mcp".into())),
             (
                 "protocol_versions",
@@ -3779,7 +3779,7 @@ pub fn handle_mcp_jsonrpc_scoped(
                     "serverInfo",
                     JsonValue::object(vec![
                         ("name", JsonValue::String("vzrmcp".into())),
-                        ("version", JsonValue::String("1.1.0".into())),
+                        ("version", JsonValue::String("1.1.1".into())),
                     ]),
                 ),
                 (

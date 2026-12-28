@@ -316,8 +316,8 @@ final class BridgeController {
         let cfg = URLSessionConfiguration.ephemeral
         cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
         cfg.urlCache = nil
-        cfg.timeoutIntervalForRequest = 15
-        cfg.timeoutIntervalForResource = 30
+        cfg.timeoutIntervalForRequest = 30
+        cfg.timeoutIntervalForResource = 60
         cfg.httpCookieAcceptPolicy = .never
         cfg.httpShouldSetCookies = false
         return URLSession(configuration: cfg)
@@ -388,7 +388,7 @@ final class BridgeController {
     // MARK: Computed Helpers
 
     var appVersion: String {
-        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.1.0"
+        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.1.1"
     }
 
     var launchAtLogin: Bool {

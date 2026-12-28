@@ -3,8 +3,8 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DIST="$ROOT/dist"
-APP_VERSION="${APP_VERSION:-1.1.0}"
-APP_BUILD="${APP_BUILD:-13}"
+APP_VERSION="${APP_VERSION:-1.1.1}"
+APP_BUILD="${APP_BUILD:-14}"
 SPARKLE_DIR="${SPARKLE_DIR:-$ROOT/.sparkle}"
 SPARKLE_ACCOUNT="${SPARKLE_ACCOUNT:-vzrmcp}"
 SU_FEED_URL="${SU_FEED_URL:-https://mesutcydev.github.io/vzrmcp/appcast.xml}"

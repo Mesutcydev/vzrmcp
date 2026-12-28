@@ -16,7 +16,7 @@
   <a href="https://mesutcydev.github.io/vzrmcp/video/vzrmcp-promo.mp4"><img src="docs/video/vzrmcp-promo-play.jpg" width="360" alt="Watch the 33-second vzrmcp promo video"></a>
 </p>
 
-## Universal Tool Packs (`v1.1.0`)
+## Universal Tool Packs (`v1.1.1`)
 
 On-device iOS models (3B–8B) have tight context windows. Toggle packs individually in **vzrmcp → Tools** (persisted in `~/Library/Application Support/vzrmcp/config.json`) to expose only what each agent needs. The 4 core packs default **ON**; the 4 opt-in packs default **OFF**:
 
@@ -31,16 +31,16 @@ On-device iOS models (3B–8B) have tight context windows. Toggle packs individu
 | **Apple PIM** | `mac_calendar_*`, `mac_reminders_*`, `mac_notes_*` | OFF | Calendar, Reminders, and Apple Notes via JXA (`argv`-safe); all writes require approval |
 | **Mac Media & Screen** | `mac_screen_read`, `mac_media_control` | OFF | Vision OCR with local PII redaction; Music/Spotify & system volume control |
 
-**Zero-config discovery & auto-updates**: When Wi-Fi LAN access is on, `vzrmcp` advertises `_mcp._tcp` over Bonjour with TXT metadata (`path=/mcp`, `version=1.1.0`, `packs=...`) and exposes unauthenticated capability metadata at `GET /api/v1/discovery`. The macOS app includes **Sparkle 2** automatic updates signed with EdDSA via [`docs/appcast.xml`](https://mesutcydev.github.io/vzrmcp/appcast.xml).
+**Zero-config discovery & auto-updates**: When Wi-Fi LAN access is on, `vzrmcp` advertises `_mcp._tcp` over Bonjour with TXT metadata (`path=/mcp`, `version=1.1.1`, `packs=...`) and exposes unauthenticated capability metadata at `GET /api/v1/discovery`. The macOS app includes **Sparkle 2** automatic updates signed with EdDSA via [`docs/appcast.xml`](https://mesutcydev.github.io/vzrmcp/appcast.xml).
 
-## Downloads (`v1.1.0`)
+## Downloads (`v1.1.1`)
 
 | Download | Platform | What's Inside |
 | :--- | :--- | :--- |
-| **[`vzrmcp-v1.1.0-arm64.dmg`](https://github.com/Mesutcydev/vzrmcp/releases/download/v1.1.0/vzrmcp-v1.1.0-arm64.dmg)** | **macOS 15+ (Apple Silicon)** | **Apple Notarized & Stapled** installer DMG (Developer ID signed, Hardened Runtime, Sparkle 2 auto-updates) — drag `vzrmcp.app` to Applications |
-| **[`vzrmcp-v1.1.0-arm64.zip`](https://github.com/Mesutcydev/vzrmcp/releases/download/v1.1.0/vzrmcp-v1.1.0-arm64.zip)** | macOS 15+ (Apple Silicon) | Notarized & stapled `vzrmcp.app` archive (also used by Sparkle `appcast.xml`) |
+| **[`vzrmcp-v1.1.1-arm64.dmg`](https://github.com/Mesutcydev/vzrmcp/releases/download/v1.1.1/vzrmcp-v1.1.1-arm64.dmg)** | **macOS 15+ (Apple Silicon)** | **Apple Notarized & Stapled** installer DMG (Developer ID signed, Hardened Runtime, Sparkle 2 auto-updates) — drag `vzrmcp.app` to Applications |
+| **[`vzrmcp-v1.1.1-arm64.zip`](https://github.com/Mesutcydev/vzrmcp/releases/download/v1.1.1/vzrmcp-v1.1.1-arm64.zip)** | macOS 15+ (Apple Silicon) | Notarized & stapled `vzrmcp.app` archive (also used by Sparkle `appcast.xml`) |
 | **[`LocalMCPKit-v1.0.0-handoff.zip`](https://github.com/Mesutcydev/vzrmcp/releases/download/v1.0.0/LocalMCPKit-v1.0.0-handoff.zip)** | **iOS 18+ / macOS 15+ (Swift 6)** | Standalone **App-Store-safe** `LocalMCPKit` SwiftPM package + `HANDOFF.md` developer integration guide (Bonjour `_mcp._tcp`, pairing parser, Streamable HTTP MCP client, SwiftUI picker) |
-| **[`SHA256SUMS.txt`](https://github.com/Mesutcydev/vzrmcp/releases/download/v1.1.0/SHA256SUMS.txt)** | All | SHA-256 verification checksums |
+| **[`SHA256SUMS.txt`](https://github.com/Mesutcydev/vzrmcp/releases/download/v1.1.1/SHA256SUMS.txt)** | All | SHA-256 verification checksums |
 
 
 ![vzrmcp macOS app](docs/screenshots/v1-tools-dark.jpg)
